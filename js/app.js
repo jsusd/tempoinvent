@@ -215,6 +215,54 @@
   // ==========================================================================
   // PERSISTENCE (LOCALSTORAGE + SUPABASE)
   // ==========================================================================
+  function normalizeSearchText(str) {
+    return String(str ?? '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+  }
+
+  function matchesProductQuery(p, rawQuery) {
+    const q = normalizeSearchText(rawQuery).trim();
+    if (!q) return true;
+    const hay = normalizeSearchText(`${p.code} ${p.description} ${p.category} ${p.brand} ${p.color} ${p.colorFull} ${p.model} ${p.upc}`);
+    if (hay.includes(q)) return true;
+    const compactQ = q.replace(/[-\s]+/g, '');
+    const compactCode = normalizeSearchText(p.code).replace(/[-\s]+/g, '');
+    return compactQ.length > 0 && compactCode.includes(compactQ);
+  }
+
+  function mergeOfficialCatalogUpdates() {
+    if (!Array.isArray(window.TEMPO_INITIAL_PRODUCTS)) return false;
+    const officialByCode = new Map(
+      window.TEMPO_INITIAL_PRODUCTS.map((p) => [String(p.code || '').toUpperCase(), p])
+    );
+    const existingCodes = new Set(state.products.map((p) => p.code.toUpperCase()));
+    let changed = false;
+
+    state.products.forEach((p) => {
+      const off = officialByCode.get(p.code.toUpperCase());
+      if (!off || !Array.isArray(off.images) || off.images.length === 0) return;
+      const hasCustomUploaded = Array.isArray(p.images) && p.images.some((u) => typeof u === 'string' && u.startsWith('data:image'));
+      if (!hasCustomUploaded && (p.images.length < off.images.length || p.image !== off.image)) {
+        p.image = off.image;
+        p.images = [...off.images];
+        changed = true;
+      }
+    });
+
+    window.TEMPO_INITIAL_PRODUCTS.forEach((off) => {
+      const codeKey = String(off.code || '').toUpperCase();
+      if (codeKey && !existingCodes.has(codeKey)) {
+        state.products.unshift(normalizeProduct(off));
+        existingCodes.add(codeKey);
+        changed = true;
+      }
+    });
+
+    return changed;
+  }
+
   function loadLocalData() {
     try {
       const savedSettings = localStorage.getItem(KEYS.SETTINGS);
@@ -240,36 +288,8 @@
     if (state.products.length === 0 && Array.isArray(window.TEMPO_INITIAL_PRODUCTS)) {
       state.products = window.TEMPO_INITIAL_PRODUCTS.map(normalizeProduct);
       saveProductsLocal();
-    } else if (Array.isArray(window.TEMPO_INITIAL_PRODUCTS)) {
-      // 1) Sincronizar galerías oficiales mejoradas sin tocar stock ni precios
-      const officialByCode = new Map(
-        window.TEMPO_INITIAL_PRODUCTS.map((p) => [String(p.code || '').toUpperCase(), p])
-      );
-      const existingCodes = new Set(state.products.map((p) => p.code.toUpperCase()));
-      let upgraded = false;
-
-      state.products.forEach((p) => {
-        const off = officialByCode.get(p.code.toUpperCase());
-        if (!off || !Array.isArray(off.images) || off.images.length === 0) return;
-        const hasCustomUploaded = Array.isArray(p.images) && p.images.some((u) => typeof u === 'string' && u.startsWith('data:image'));
-        if (!hasCustomUploaded && (p.images.length < off.images.length || p.image !== off.image)) {
-          p.image = off.image;
-          p.images = [...off.images];
-          upgraded = true;
-        }
-      });
-
-      // 2) Agregar automáticamente nuevos productos oficiales del catálogo base que no existan aún
-      window.TEMPO_INITIAL_PRODUCTS.forEach((off) => {
-        const codeKey = String(off.code || '').toUpperCase();
-        if (codeKey && !existingCodes.has(codeKey)) {
-          state.products.unshift(normalizeProduct(off));
-          existingCodes.add(codeKey);
-          upgraded = true;
-        }
-      });
-
-      if (upgraded) saveProductsLocal();
+    } else if (mergeOfficialCatalogUpdates()) {
+      saveProductsLocal();
     }
 
     try {
@@ -349,28 +369,55 @@
   // ==========================================================================
   // SUPABASE REAL-TIME INTEGRATION
   // ==========================================================================
+  async function pullFreshFromCloud(showFeedback = false) {
+    if (!window.TempoSync || !window.TempoSync.connected || window.TempoSync.syncing) return false;
+    const res = await window.TempoSync.pullAll();
+    if (res.ok) {
+      if (res.settings && typeof res.settings === 'object') {
+        state.settings = { ...CFG.DEFAULT_SETTINGS, ...res.settings };
+        saveSettingsLocal();
+      }
+      if (Array.isArray(res.products) && res.products.length > 0) {
+        state.products = res.products.map(normalizeProduct);
+        mergeOfficialCatalogUpdates();
+        saveProductsLocal();
+      }
+      if (Array.isArray(res.movements)) {
+        state.movements = res.movements;
+        saveMovementsLocal();
+      }
+      applyBranding();
+      renderCurrentView();
+      updateSyncStatusUI();
+      if (showFeedback) {
+        showToast(`🔄 Inventario actualizado en vivo (${state.products.length} SKUs)`, 'success');
+      }
+      return true;
+    }
+    return false;
+  }
+
   async function initCloudSync() {
     if (!window.TempoSync) return;
     const ok = window.TempoSync.init(handleRemoteSupabaseEvent);
     updateSyncStatusUI();
     if (ok) {
-      const res = await window.TempoSync.pullAll();
-      if (res.ok) {
-        if (res.settings && typeof res.settings === 'object') {
-          state.settings = { ...CFG.DEFAULT_SETTINGS, ...res.settings };
-          saveSettingsLocal();
-        }
-        if (Array.isArray(res.products) && res.products.length > 0) {
-          state.products = res.products.map(normalizeProduct);
-          saveProductsLocal();
-        }
-        if (Array.isArray(res.movements)) {
-          state.movements = res.movements;
-          saveMovementsLocal();
-        }
-        applyBranding();
-        renderCurrentView();
-        updateSyncStatusUI();
+      await pullFreshFromCloud(false);
+
+      // En teléfonos (iOS/Android) los WebSockets se pausan en segundo plano:
+      // refrescar automáticamente al volver a la pestaña y cada 30 s.
+      if (!window._tempoCloudListenersBound) {
+        window._tempoCloudListenersBound = true;
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden && window.TempoSync && window.TempoSync.connected) {
+            pullFreshFromCloud(false);
+          }
+        });
+        setInterval(() => {
+          if (!document.hidden && window.TempoSync && window.TempoSync.connected) {
+            pullFreshFromCloud(false);
+          }
+        }, 30000);
       }
     }
   }
@@ -503,6 +550,10 @@
   };
 
   window.handleSyncPillClick = function () {
+    if (window.TempoSync && window.TempoSync.connected && state.mode !== 'admin') {
+      pullFreshFromCloud(true);
+      return;
+    }
     setMode('admin');
     if (state.adminUnlocked) {
       switchAdminTab('cloud');
@@ -544,10 +595,7 @@
         const whQty = (p.stockByWarehouse && p.stockByWarehouse[whFilter]) || 0;
         if (whQty <= 0) return false;
       }
-      if (q) {
-        const hay = `${p.code} ${p.description} ${p.category} ${p.brand} ${p.color} ${p.colorFull} ${p.model} ${p.upc}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
+      if (q && !matchesProductQuery(p, q)) return false;
       return true;
     });
 
@@ -1404,10 +1452,7 @@
       if (statusF === 'STOCK_POSITIVE' && p.stock <= 0) return false;
       if (statusF === 'BAJO' && !(p.stock > 0 && p.stock <= (p.minStock || 3))) return false;
       if (statusF === 'AGOTADO' && isProductAvailable(p)) return false;
-      if (q) {
-        const hay = `${p.code} ${p.description} ${p.category} ${p.brand} ${p.upc} ${p.color}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
+      if (q && !matchesProductQuery(p, q)) return false;
       return true;
     });
 
@@ -1420,6 +1465,8 @@
     const filtCost = filtered.reduce((s, p) => s + p.stock * p.mayor, 0);
     const filtPvp = filtered.reduce((s, p) => s + p.stock * p.pvp, 0);
     const isFiltered = Boolean(q || brandF !== 'ALL' || catF !== 'ALL' || statusF !== 'ALL');
+    const resetAdminBtn = document.getElementById('adminResetFiltersBtn');
+    if (resetAdminBtn) resetAdminBtn.classList.toggle('hidden', !isFiltered);
 
     document.getElementById('adminResultsMeta').innerHTML =
       `Mostrando <strong>${pageRows.length}</strong> de <strong>${filtered.length}</strong> productos` +
@@ -1497,6 +1544,19 @@
   }
 
   window.handleAdminFilterChange = function () {
+    state.adminPage = 1;
+    renderAdminInventory();
+  };
+
+  window.resetAdminFilters = function () {
+    const s = document.getElementById('adminSearchInput');
+    const b = document.getElementById('adminBrandFilter');
+    const c = document.getElementById('adminCategoryFilter');
+    const st = document.getElementById('adminStatusFilter');
+    if (s) s.value = '';
+    if (b) b.value = 'ALL';
+    if (c) c.value = 'ALL';
+    if (st) st.value = 'ALL';
     state.adminPage = 1;
     renderAdminInventory();
   };
@@ -2212,6 +2272,7 @@
       }
       if (res.products && res.products.length > 0) {
         state.products = res.products.map(normalizeProduct);
+        mergeOfficialCatalogUpdates();
         saveProductsLocal();
       }
       if (res.movements) {
@@ -2344,7 +2405,15 @@
 
         saveProductsLocal();
         renderAdminInventory();
-        showToast(`Importación lista: ${updated} actualizados, ${created} creados.`, 'success');
+        if (window.TempoSync && window.TempoSync.connected) {
+          showToast(`Importado (${updated} act., ${created} nuevos). Sincronizando con la nube...`, 'info');
+          window.TempoSync.pushAllProducts(state.products).then((res) => {
+            if (res.ok) showToast(`☁️ Excel sincronizado en vivo para todos los dispositivos (${res.uploaded} SKUs)`, 'success');
+            else showToast(`Importado local, pero falló envío a nube: ${res.error}`, 'warning');
+          });
+        } else {
+          showToast(`Importado solo en este navegador (${updated} act., ${created} nuevos). Conecta Supabase en ☁️ Nube en Línea para verlo en tu teléfono.`, 'warning');
+        }
       } catch (err) {
         console.error(err);
         showToast('No se pudo leer el archivo Excel/CSV.', 'error');
@@ -2375,6 +2444,7 @@
         const data = JSON.parse(reader.result);
         if (Array.isArray(data.products)) {
           state.products = data.products.map(normalizeProduct);
+          mergeOfficialCatalogUpdates();
           saveProductsLocal();
         }
         if (data.settings) {
@@ -2387,7 +2457,21 @@
           saveMovementsLocal();
         }
         renderAdminInventory();
-        showToast(`Respaldo restaurado (${state.products.length} productos)`, 'success');
+        if (window.TempoSync && window.TempoSync.connected) {
+          showToast(`Respaldo cargado (${state.products.length} productos). Subiendo a la nube...`, 'info');
+          Promise.all([
+            window.TempoSync.saveSettings(state.settings),
+            window.TempoSync.pushAllProducts(state.products)
+          ]).then(([, prodRes]) => {
+            if (prodRes && prodRes.ok) {
+              showToast(`☁️ Respaldo sincronizado en vivo (${prodRes.uploaded} SKUs). Ya se actualiza en tu teléfono y clientes.`, 'success');
+            } else {
+              showToast(`Respaldo local listo, pero error subiendo a la nube: ${prodRes?.error || 'desconocido'}`, 'warning');
+            }
+          });
+        } else {
+          showToast(`Respaldo cargado solo en este navegador (${state.products.length} SKUs). Para verlo en tu teléfono, conecta Supabase en ☁️ Nube en Línea.`, 'warning');
+        }
       } catch {
         showToast('Archivo JSON inválido.', 'error');
       }

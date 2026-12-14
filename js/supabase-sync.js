@@ -11,18 +11,29 @@
     lastSyncAt: null,
     onRemoteChange: null,
 
+    normalizeUrl(rawUrl) {
+      const s = (rawUrl || '').trim();
+      if (!s) return '';
+      try {
+        const u = new URL(s);
+        return u.origin;
+      } catch {
+        return s.replace(/\/(rest|auth|storage|realtime)\/v1.*$/i, '').replace(/\/+$/, '');
+      }
+    },
+
     getCredentials() {
       const keys = window.TEMPO_CONFIG.STORAGE_KEYS;
       const savedUrl = (localStorage.getItem(keys.SUPABASE_URL) || '').trim();
       const savedKey = (localStorage.getItem(keys.SUPABASE_KEY) || '').trim();
-      const url = savedUrl || (window.TEMPO_CONFIG.SUPABASE_URL || '').trim();
+      const url = this.normalizeUrl(savedUrl || (window.TEMPO_CONFIG.SUPABASE_URL || '').trim());
       const anonKey = savedKey || (window.TEMPO_CONFIG.SUPABASE_ANON_KEY || '').trim();
       return { url, anonKey };
     },
 
     saveCredentials(url, anonKey) {
       const keys = window.TEMPO_CONFIG.STORAGE_KEYS;
-      const cleanUrl = (url || '').trim().replace(/\/+$/, '');
+      const cleanUrl = this.normalizeUrl(url);
       const cleanKey = (anonKey || '').trim();
       if (cleanUrl && cleanKey) {
         localStorage.setItem(keys.SUPABASE_URL, cleanUrl);
@@ -209,7 +220,8 @@
       try {
         const { count, error } = await this.client
           .from('tempo_products')
-          .select('code', { count: 'exact', head: true });
+          .select('code', { count: 'exact' })
+          .limit(1);
         if (error) {
           if (error.code === '42P01' || (error.message || '').includes('does not exist')) {
             return {
@@ -217,7 +229,13 @@
               message: 'Conectado a Supabase, pero faltan las tablas. Copia y ejecuta el SQL de instalación en SQL Editor.'
             };
           }
-          return { ok: false, message: `Error de Supabase: ${error.message}` };
+          if (error.code === '42501') {
+            return {
+              ok: false,
+              message: 'Faltan permisos GRANT en Supabase. Ejecuta los GRANT TO anon, authenticated en SQL Editor.'
+            };
+          }
+          return { ok: false, message: `Error de Supabase (${error.code || 'API'}): ${error.message || 'Sin detalle'}` };
         }
         this.connected = true;
         return {

@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="icon" type="image/svg+xml" href="images/tempo-icon.svg" />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=20261214" />
   <!-- Supabase JS v2 (Sincronización en vivo) -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <!-- SheetJS (Exportación e importación Excel / CSV) -->
@@ -269,6 +269,8 @@
                 <option value="BAJO">Stock bajo</option>
                 <option value="AGOTADO">Agotados</option>
               </select>
+
+              <button type="button" class="btn btn-outline btn-sm hidden" id="adminResetFiltersBtn" onclick="resetAdminFilters()">Limpiar filtros</button>
             </div>
 
             <div class="toolbar-row" style="justify-content: space-between; border-top: 1px solid #f1f5f9; padding-top: 0.7rem;">
@@ -788,9 +790,9 @@
   <div class="toast-stack" id="toastStack"></div>
 
   <!-- Scripts -->
-  <script src="js/config.js"></script>
-  <script src="data/products.js"></script>
-  <script src="js/supabase-sync.js"></script>
-  <script src="js/app.js"></script>
+  <script src="js/config.js?v=20261214"></script>
+  <script src="data/products.js?v=20261214"></script>
+  <script src="js/supabase-sync.js?v=20261214"></script>
+  <script src="js/app.js?v=20261214"></script>
 </body>
 </html>
