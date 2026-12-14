@@ -1,0 +1,2488 @@
+/**
+ * Tempo Inventario — Aplicación Principal
+ * 3 Modos: Clientes (Catálogo Público + WhatsApp) · Vendedores (Stock por Sede) · Admin (Multi-Almacén + Nube Supabase)
+ */
+(function () {
+  const CFG = window.TEMPO_CONFIG;
+  const KEYS = CFG.STORAGE_KEYS;
+
+  // ==========================================================================
+  // APPLICATION STATE
+  // ==========================================================================
+  const state = {
+    mode: 'clientes', // 'clientes' | 'vendedores' | 'admin'
+    adminUnlocked: false,
+    adminTab: 'inventory', // 'inventory' | 'transfers' | 'kardex' | 'settings' | 'cloud'
+
+    products: [],
+    movements: [],
+    settings: JSON.parse(JSON.stringify(CFG.DEFAULT_SETTINGS)),
+    cart: [], // [{ code, qty }]
+
+    // Catalog filters (Clientes & Vendedores)
+    search: '',
+    brand: 'ALL',
+    category: 'ALL',
+    sort: 'featured',
+    onlyAvailable: true,
+    sellerWarehouseFilter: 'ALL', // 'ALL' | warehouse.id
+    sellerShowCost: false,
+    sellerLayout: 'cards', // 'cards' | 'table'
+    catalogPage: 1,
+    catalogPerPage: 48,
+
+    // Admin filters
+    adminPage: 1,
+    adminPerPage: 50,
+
+    // Product editor temporary photos list
+    editorPhotos: [],
+
+    // Active detail modal product code
+    detailProductCode: null,
+    detailImageIdx: 0
+  };
+  window.tempoState = state;
+
+  // ==========================================================================
+  // UTILITIES
+  // ==========================================================================
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function formatMoney(val) {
+    const num = Number(val || 0);
+    return '$' + num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function formatDate(iso) {
+    if (!iso) return '-';
+    try {
+      const d = new Date(iso);
+      return d.toLocaleString('es-VE', {
+        day: '2-digit', month: '2-digit', year: '2-digit',
+        hour: '2-digit', minute: '2-digit'
+      });
+    } catch {
+      return iso;
+    }
+  }
+
+  function getActiveWarehouses() {
+    const list = (state.settings && Array.isArray(state.settings.warehouses))
+      ? state.settings.warehouses
+      : CFG.DEFAULT_SETTINGS.warehouses;
+    const active = list.filter((w) => w.active !== false);
+    return active.length > 0 ? active : list;
+  }
+
+  function getWarehouseById(id) {
+    const list = state.settings.warehouses || [];
+    return list.find((w) => w.id === id) || { id, name: id, shortName: id, color: '#64748b' };
+  }
+
+  function computeTotalStock(product) {
+    const whs = getActiveWarehouses();
+    const map = product.stockByWarehouse || {};
+    let total = 0;
+    for (const w of whs) {
+      total += Math.max(0, parseInt(map[w.id] || 0, 10) || 0);
+    }
+    return total;
+  }
+
+  function normalizeProduct(p) {
+    const whs = getActiveWarehouses();
+    const map = (p.stockByWarehouse && typeof p.stockByWarehouse === 'object') ? { ...p.stockByWarehouse } : {};
+    for (const w of whs) {
+      if (map[w.id] === undefined || isNaN(Number(map[w.id]))) {
+        map[w.id] = 0;
+      } else {
+        map[w.id] = Math.max(0, parseInt(map[w.id], 10));
+      }
+    }
+    const total = whs.reduce((acc, w) => acc + (map[w.id] || 0), 0);
+    const images = Array.isArray(p.images) && p.images.length > 0
+      ? p.images.filter(Boolean)
+      : [p.image || 'images/placeholder.svg'];
+
+    const brand = (p.brand || ((p.category || '').toUpperCase().includes('MOMENTOP') ? 'MOMENTOP' : 'CUBITT')).toUpperCase();
+    const status = (p.status || (total > 0 ? 'DISPONIBLE' : 'AGOTADO')).toUpperCase();
+
+    return {
+      id: p.id || Date.now() + Math.floor(Math.random() * 1000),
+      code: String(p.code || '').trim(),
+      upc: String(p.upc || '').trim(),
+      brand,
+      description: String(p.description || p.code || 'Producto').trim(),
+      category: String(p.category || 'GENERAL').trim(),
+      subCategory: String(p.subCategory || '').trim(),
+      productLine: String(p.productLine || '').trim(),
+      model: String(p.model || '').trim(),
+      color: String(p.color || '').trim(),
+      colorFull: String(p.colorFull || '').trim(),
+      status,
+      mayor: Math.max(0, Number(p.mayor || 0)),
+      pvp: Math.max(0, Number(p.pvp ?? p.pvpActual ?? p.pvpTienda ?? 0)),
+      minStock: Math.max(0, parseInt(p.minStock ?? 3, 10) || 0),
+      stockByWarehouse: map,
+      stock: total,
+      image: images[0] || 'images/placeholder.svg',
+      images,
+      notes: String(p.notes || ''),
+      updatedAt: p.updatedAt || new Date().toISOString()
+    };
+  }
+
+  function findProduct(code) {
+    const key = String(code || '').trim().toUpperCase();
+    return state.products.find((p) => p.code.toUpperCase() === key) || null;
+  }
+
+  function isProductAvailable(p) {
+    return p.status === 'DISPONIBLE' || p.status === 'BAJO_PEDIDO' || p.stock > 0;
+  }
+
+  function getProductStatusInfo(p) {
+    if (p.status === 'BAJO_PEDIDO') {
+      return { cls: 'pedido', label: 'Bajo pedido' };
+    }
+    if (p.stock > 0) {
+      if (p.stock <= (p.minStock || 3)) {
+        return { cls: 'bajo', label: state.mode === 'clientes' && !state.settings.clientShowStockQty ? 'Últimas uds' : `Bajo (${p.stock})` };
+      }
+      return {
+        cls: 'disponible',
+        label: state.mode === 'clientes'
+          ? (state.settings.clientShowStockQty ? `Disponible (${p.stock})` : 'Disponible')
+          : `${p.stock} uds`
+      };
+    }
+    if (p.status === 'DISPONIBLE') {
+      return {
+        cls: 'disponible',
+        label: state.mode === 'clientes' ? 'Disponible' : 'Disponible (0 reg.)'
+      };
+    }
+    return { cls: 'agotado', label: 'Agotado' };
+  }
+
+  function showToast(msg, type = 'info') {
+    const stack = document.getElementById('toastStack');
+    if (!stack) return;
+    const el = document.createElement('div');
+    el.className = `toast ${type}`;
+    el.textContent = msg;
+    stack.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = '0';
+      el.style.transform = 'translateY(8px)';
+      el.style.transition = 'all 0.2s ease';
+      setTimeout(() => el.remove(), 220);
+    }, 3200);
+  }
+
+  function copyToClipboard(text, successMsg = 'Copiado al portapapeles') {
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(() => showToast(successMsg, 'success')).catch(() => fallbackCopy(text, successMsg));
+    } else {
+      fallbackCopy(text, successMsg);
+    }
+  }
+
+  function fallbackCopy(text, successMsg) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+      showToast(successMsg, 'success');
+    } catch {
+      showToast('No se pudo copiar automáticamente.', 'warning');
+    }
+    ta.remove();
+  }
+
+  // ==========================================================================
+  // PERSISTENCE (LOCALSTORAGE + SUPABASE)
+  // ==========================================================================
+  function loadLocalData() {
+    try {
+      const savedSettings = localStorage.getItem(KEYS.SETTINGS);
+      if (savedSettings) {
+        state.settings = { ...CFG.DEFAULT_SETTINGS, ...JSON.parse(savedSettings) };
+      }
+    } catch (e) {
+      console.warn('Settings load error:', e);
+    }
+
+    try {
+      const savedProducts = localStorage.getItem(KEYS.PRODUCTS);
+      if (savedProducts) {
+        const parsed = JSON.parse(savedProducts);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          state.products = parsed.map(normalizeProduct);
+        }
+      }
+    } catch (e) {
+      console.warn('Products load error:', e);
+    }
+
+    if (state.products.length === 0 && Array.isArray(window.TEMPO_INITIAL_PRODUCTS)) {
+      state.products = window.TEMPO_INITIAL_PRODUCTS.map(normalizeProduct);
+      saveProductsLocal();
+    } else if (Array.isArray(window.TEMPO_INITIAL_PRODUCTS)) {
+      // 1) Sincronizar galerías oficiales mejoradas sin tocar stock ni precios
+      const officialByCode = new Map(
+        window.TEMPO_INITIAL_PRODUCTS.map((p) => [String(p.code || '').toUpperCase(), p])
+      );
+      const existingCodes = new Set(state.products.map((p) => p.code.toUpperCase()));
+      let upgraded = false;
+
+      state.products.forEach((p) => {
+        const off = officialByCode.get(p.code.toUpperCase());
+        if (!off || !Array.isArray(off.images) || off.images.length === 0) return;
+        const hasCustomUploaded = Array.isArray(p.images) && p.images.some((u) => typeof u === 'string' && u.startsWith('data:image'));
+        if (!hasCustomUploaded && (p.images.length < off.images.length || p.image !== off.image)) {
+          p.image = off.image;
+          p.images = [...off.images];
+          upgraded = true;
+        }
+      });
+
+      // 2) Agregar automáticamente nuevos productos oficiales del catálogo base que no existan aún
+      window.TEMPO_INITIAL_PRODUCTS.forEach((off) => {
+        const codeKey = String(off.code || '').toUpperCase();
+        if (codeKey && !existingCodes.has(codeKey)) {
+          state.products.unshift(normalizeProduct(off));
+          existingCodes.add(codeKey);
+          upgraded = true;
+        }
+      });
+
+      if (upgraded) saveProductsLocal();
+    }
+
+    try {
+      const savedMov = localStorage.getItem(KEYS.MOVEMENTS);
+      if (savedMov) state.movements = JSON.parse(savedMov) || [];
+    } catch (e) {
+      state.movements = [];
+    }
+
+    try {
+      const savedCart = localStorage.getItem(KEYS.CART);
+      if (savedCart) state.cart = JSON.parse(savedCart) || [];
+    } catch (e) {
+      state.cart = [];
+    }
+
+    state.adminUnlocked = sessionStorage.getItem(KEYS.ADMIN_AUTH) === '1';
+    state.onlyAvailable = !state.settings.clientShowOutOfStock;
+  }
+
+  function saveProductsLocal() {
+    try {
+      localStorage.setItem(KEYS.PRODUCTS, JSON.stringify(state.products));
+    } catch (e) {
+      console.error('LocalStorage quota warning:', e);
+      showToast('Memoria local casi llena. Conecta Supabase o reduce fotos pesadas.', 'warning');
+    }
+  }
+
+  function saveMovementsLocal() {
+    try {
+      localStorage.setItem(KEYS.MOVEMENTS, JSON.stringify(state.movements.slice(0, 800)));
+    } catch (e) {
+      console.warn('Movements save warning:', e);
+    }
+  }
+
+  function saveSettingsLocal() {
+    try {
+      localStorage.setItem(KEYS.SETTINGS, JSON.stringify(state.settings));
+    } catch (e) {
+      console.warn('Settings save warning:', e);
+    }
+  }
+
+  function saveCartLocal() {
+    try {
+      localStorage.setItem(KEYS.CART, JSON.stringify(state.cart));
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  function recordMovement(mov) {
+    const entry = {
+      id: 'MOV-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6).toUpperCase(),
+      createdAt: new Date().toISOString(),
+      type: mov.type || 'AJUSTE',
+      productCode: mov.productCode || '',
+      productName: mov.productName || '',
+      warehouseFrom: mov.warehouseFrom || '',
+      warehouseTo: mov.warehouseTo || '',
+      quantity: Number(mov.quantity || 0),
+      prevStock: Number(mov.prevStock || 0),
+      newStock: Number(mov.newStock || 0),
+      note: mov.note || '',
+      actor: mov.actor || 'Admin'
+    };
+    state.movements.unshift(entry);
+    saveMovementsLocal();
+    if (window.TempoSync && window.TempoSync.connected) {
+      window.TempoSync.insertMovement(entry);
+    }
+    return entry;
+  }
+
+  // ==========================================================================
+  // SUPABASE REAL-TIME INTEGRATION
+  // ==========================================================================
+  async function initCloudSync() {
+    if (!window.TempoSync) return;
+    const ok = window.TempoSync.init(handleRemoteSupabaseEvent);
+    updateSyncStatusUI();
+    if (ok) {
+      const res = await window.TempoSync.pullAll();
+      if (res.ok) {
+        if (res.settings && typeof res.settings === 'object') {
+          state.settings = { ...CFG.DEFAULT_SETTINGS, ...res.settings };
+          saveSettingsLocal();
+        }
+        if (Array.isArray(res.products) && res.products.length > 0) {
+          state.products = res.products.map(normalizeProduct);
+          saveProductsLocal();
+        }
+        if (Array.isArray(res.movements)) {
+          state.movements = res.movements;
+          saveMovementsLocal();
+        }
+        applyBranding();
+        renderCurrentView();
+        updateSyncStatusUI();
+      }
+    }
+  }
+
+  function handleRemoteSupabaseEvent(table, payload) {
+    if (table === 'status') {
+      updateSyncStatusUI();
+      return;
+    }
+    if (table === 'products' && payload) {
+      if (payload.eventType === 'DELETE' && payload.old && payload.old.code) {
+        const delCode = String(payload.old.code).toUpperCase();
+        state.products = state.products.filter((p) => p.code.toUpperCase() !== delCode);
+      } else if (payload.new && payload.new.code) {
+        const updated = normalizeProduct(window.TempoSync.fromDbProduct(payload.new));
+        const idx = state.products.findIndex((p) => p.code.toUpperCase() === updated.code.toUpperCase());
+        if (idx >= 0) state.products[idx] = updated;
+        else state.products.unshift(updated);
+      }
+      saveProductsLocal();
+      renderCurrentView();
+    } else if (table === 'movements' && payload && payload.new) {
+      const mov = window.TempoSync.fromDbMovement(payload.new);
+      if (!state.movements.some((m) => m.id === mov.id)) {
+        state.movements.unshift(mov);
+        saveMovementsLocal();
+        if (state.mode === 'admin' && state.adminTab === 'kardex') renderKardexTable();
+      }
+    } else if (table === 'settings' && payload && payload.new && payload.new.data) {
+      state.settings = { ...CFG.DEFAULT_SETTINGS, ...payload.new.data };
+      saveSettingsLocal();
+      applyBranding();
+      renderCurrentView();
+    }
+  }
+
+  function updateSyncStatusUI() {
+    const pill = document.getElementById('syncStatusPill');
+    const label = document.getElementById('syncStatusLabel');
+    const banner = document.getElementById('cloudStatusBanner');
+    const isLive = window.TempoSync && window.TempoSync.connected;
+
+    if (pill && label) {
+      pill.classList.toggle('live', Boolean(isLive));
+      pill.classList.toggle('local', !isLive);
+      label.textContent = isLive ? 'En Vivo' : 'Local';
+    }
+    if (banner) {
+      if (isLive) {
+        banner.style.background = 'var(--success-soft)';
+        banner.style.borderColor = '#a7f3d0';
+        banner.innerHTML = `<strong>🟢 Conectado en Tiempo Real a Supabase:</strong> Cualquier cambio en productos, precios o stock se sincroniza automáticamente con clientes y vendedores.`;
+      } else {
+        banner.style.background = 'var(--warning-soft)';
+        banner.style.borderColor = '#fde68a';
+        banner.innerHTML = `<strong>🟡 Modo Local (Offline):</strong> Los datos están guardados en este navegador. Conecta Supabase abajo para compartir el inventario en vivo por internet.`;
+      }
+    }
+  }
+
+  // ==========================================================================
+  // URL ROUTING & MODE SWITCHING
+  // ==========================================================================
+  function parseUrlParams() {
+    const params = new URLSearchParams(window.location.search);
+    const modo = (params.get('modo') || '').toLowerCase();
+    if (modo === 'clientes' || modo === 'vendedores' || modo === 'admin') {
+      state.mode = modo;
+    }
+    const marca = (params.get('marca') || '').toUpperCase();
+    if (marca === 'CUBITT' || marca === 'MOMENTOP') {
+      state.brand = marca;
+    }
+    const cat = params.get('cat');
+    if (cat) state.category = cat;
+    const q = params.get('q');
+    if (q) state.search = q;
+    const alm = params.get('almacen');
+    if (alm) state.sellerWarehouseFilter = alm;
+
+    const prod = params.get('producto');
+    if (prod) {
+      setTimeout(() => {
+        const found = findProduct(prod);
+        if (found) openProductDetailModal(found.code);
+      }, 150);
+    }
+  }
+
+  function syncUrlWithMode() {
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('modo', state.mode);
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // file:// protocol fallback
+    }
+  }
+
+  window.setMode = function (mode) {
+    if (!['clientes', 'vendedores', 'admin'].includes(mode)) return;
+    state.mode = mode;
+    state.catalogPage = 1;
+
+    if (mode === 'vendedores') {
+      state.onlyAvailable = false;
+    } else if (mode === 'clientes') {
+      state.onlyAvailable = !state.settings.clientShowOutOfStock;
+      state.sellerWarehouseFilter = 'ALL';
+      state.sellerLayout = 'cards';
+    }
+
+    document.querySelectorAll('.mode-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.mode === mode);
+    });
+
+    const catSec = document.getElementById('catalogSection');
+    const admSec = document.getElementById('adminSection');
+    if (mode === 'admin') {
+      catSec.classList.add('hidden');
+      admSec.classList.remove('hidden');
+      renderAdminView();
+    } else {
+      admSec.classList.add('hidden');
+      catSec.classList.remove('hidden');
+      renderCatalogView();
+    }
+
+    syncUrlWithMode();
+  };
+
+  window.handleSyncPillClick = function () {
+    setMode('admin');
+    if (state.adminUnlocked) {
+      switchAdminTab('cloud');
+    } else {
+      showToast('Desbloquea el Panel Admin para configurar la sincronización en línea.', 'info');
+    }
+  };
+
+  function applyBranding() {
+    const titleEl = document.getElementById('headerStoreName');
+    const subEl = document.getElementById('headerStoreTagline');
+    const rawName = (state.settings.storeName || 'tempo').trim();
+    const rawTag = (state.settings.storeTagline || 'VIVE EN MOVIMIENTO').trim();
+    const displayName = rawName === 'Tempo Inventario' ? 'tempo' : rawName;
+    const displayTag = rawTag === 'Catálogo Oficial Cubitt & Momentop' ? 'VIVE EN MOVIMIENTO' : rawTag;
+    if (titleEl) titleEl.textContent = displayName;
+    if (subEl) subEl.textContent = displayTag;
+    document.title = `${displayName} — Catálogo & Inventario`;
+  }
+
+  function renderCurrentView() {
+    if (state.mode === 'admin') renderAdminView();
+    else renderCatalogView();
+    updateCartBadge();
+  }
+
+  // ==========================================================================
+  // CATALOG VIEW (CLIENTES & VENDEDORES)
+  // ==========================================================================
+  function getFilteredCatalogProducts() {
+    const q = state.search.trim().toLowerCase();
+    const whFilter = state.mode === 'vendedores' ? state.sellerWarehouseFilter : 'ALL';
+
+    let list = state.products.filter((p) => {
+      if (state.brand !== 'ALL' && p.brand !== state.brand) return false;
+      if (state.category !== 'ALL' && p.category !== state.category) return false;
+      if (state.onlyAvailable && !isProductAvailable(p)) return false;
+      if (whFilter !== 'ALL') {
+        const whQty = (p.stockByWarehouse && p.stockByWarehouse[whFilter]) || 0;
+        if (whQty <= 0) return false;
+      }
+      if (q) {
+        const hay = `${p.code} ${p.description} ${p.category} ${p.brand} ${p.color} ${p.colorFull} ${p.model} ${p.upc}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    switch (state.sort) {
+      case 'price_asc':
+        list.sort((a, b) => a.pvp - b.pvp);
+        break;
+      case 'price_desc':
+        list.sort((a, b) => b.pvp - a.pvp);
+        break;
+      case 'stock_desc':
+        list.sort((a, b) => b.stock - a.stock || a.description.localeCompare(b.description));
+        break;
+      case 'name_asc':
+        list.sort((a, b) => a.description.localeCompare(b.description));
+        break;
+      default:
+        // Featured: available first, then stock > 0, then brand/id
+        list.sort((a, b) => {
+          const avDiff = (isProductAvailable(b) ? 1 : 0) - (isProductAvailable(a) ? 1 : 0);
+          if (avDiff !== 0) return avDiff;
+          const stDiff = (b.stock > 0 ? 1 : 0) - (a.stock > 0 ? 1 : 0);
+          if (stDiff !== 0) return stDiff;
+          return (a.id || 0) - (b.id || 0);
+        });
+    }
+    return list;
+  }
+
+  function renderCatalogView() {
+    const isSeller = state.mode === 'vendedores';
+
+    // Sync controls UI
+    const searchInput = document.getElementById('catalogSearchInput');
+    if (searchInput && searchInput.value !== state.search) searchInput.value = state.search;
+    document.getElementById('catalogSearchClear').classList.toggle('hidden', !state.search);
+
+    document.querySelectorAll('.brand-pills [data-brand]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.brand === state.brand);
+    });
+    document.querySelectorAll('.brands-strip [data-brand-strip]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.brandStrip === state.brand);
+    });
+    document.getElementById('catalogSortSelect').value = state.sort;
+    document.getElementById('onlyAvailableToggle').checked = state.onlyAvailable;
+    document.getElementById('onlyAvailableChip').classList.toggle('active', state.onlyAvailable);
+
+    // Hero Banner copy & metrics
+    const eyebrow = document.getElementById('heroEyebrow');
+    const heroTitle = document.getElementById('heroTitle');
+    const heroDesc = document.getElementById('heroDesc');
+    const heroMetrics = document.getElementById('heroMetrics');
+
+    const totalAvail = state.products.filter(isProductAvailable).length;
+    const totalUnits = state.products.reduce((s, p) => s + p.stock, 0);
+    const whs = getActiveWarehouses();
+
+    if (isSeller) {
+      eyebrow.textContent = '🤝 Portal de Vendedores — Stock en Tiempo Real';
+      heroTitle.textContent = 'Disponibilidad por almacén y cotización rápida';
+      heroDesc.textContent = 'Consulta el stock exacto en cada sede, copia fichas listas para WhatsApp y comparte enlaces filtrados a tus clientes.';
+      heroMetrics.innerHTML = whs.map((w) => {
+        const sum = state.products.reduce((acc, p) => acc + ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0), 0);
+        const skus = state.products.filter((p) => ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0) > 0).length;
+        return `
+          <div class="hero-stat">
+            <div class="hero-stat-label">${esc(w.shortName || w.name)}</div>
+            <div class="hero-stat-val tabular">${sum} <span style="font-size:0.74rem;font-weight:600;color:#94a3b8;">uds</span></div>
+            <div style="font-size:0.68rem;color:#5eead4;">${skus} SKUs</div>
+          </div>
+        `;
+      }).join('');
+    } else {
+      eyebrow.textContent = '✨ Catálogo Oficial en Línea';
+      heroTitle.textContent = `${state.settings.storeName || 'Tempo Inventario'} — Cubitt & Momentop`;
+      heroDesc.textContent = 'Explora todas las colecciones con fotos reales, precios actualizados y envía tu pedido directo por WhatsApp.';
+      const catsCount = new Set(state.products.map((p) => p.category)).size;
+      heroMetrics.innerHTML = `
+        <div class="hero-stat">
+          <div class="hero-stat-label">Disponibles</div>
+          <div class="hero-stat-val tabular">${totalAvail}</div>
+        </div>
+        <div class="hero-stat">
+          <div class="hero-stat-label">Categorías</div>
+          <div class="hero-stat-val tabular">${catsCount}</div>
+        </div>
+        <div class="hero-stat">
+          <div class="hero-stat-label">Catálogo</div>
+          <div class="hero-stat-val tabular">${state.products.length}</div>
+        </div>
+      `;
+    }
+
+    // Seller extra toolbar
+    const sellerBar = document.getElementById('sellerExtraToolbar');
+    sellerBar.classList.toggle('hidden', !isSeller);
+    if (isSeller) {
+      const whPills = document.getElementById('sellerWarehousePills');
+      whPills.innerHTML = `
+        <button type="button" class="wh-filter-btn ${state.sellerWarehouseFilter === 'ALL' ? 'active' : ''}" onclick="setSellerWarehouseFilter('ALL')">
+          Todas las sedes (${totalUnits} uds)
+        </button>
+        ${whs.map((w) => {
+          const cnt = state.products.filter((p) => ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0) > 0).length;
+          return `
+            <button type="button" class="wh-filter-btn ${state.sellerWarehouseFilter === w.id ? 'active' : ''}" onclick="setSellerWarehouseFilter('${esc(w.id)}')">
+              <span class="wh-dot" style="background:${esc(w.color || '#0d9488')}"></span>
+              ${esc(w.shortName || w.name)} (${cnt})
+            </button>
+          `;
+        }).join('')}
+      `;
+
+      const costChip = document.getElementById('sellerShowCostChip');
+      costChip.classList.toggle('hidden', !state.settings.sellerCanSeeCost);
+      if (!state.settings.sellerCanSeeCost) state.sellerShowCost = false;
+      document.getElementById('sellerShowCostToggle').checked = state.sellerShowCost;
+      costChip.classList.toggle('active', state.sellerShowCost);
+
+      document.getElementById('sellerViewCardsBtn').classList.toggle('active', state.sellerLayout === 'cards');
+      document.getElementById('sellerViewTableBtn').classList.toggle('active', state.sellerLayout === 'table');
+    }
+
+    // Category Chips (reflecting current brand filter)
+    renderCategoryChips();
+
+    // Filtered products & Pagination
+    const filtered = getFilteredCatalogProducts();
+    const totalPages = Math.max(1, Math.ceil(filtered.length / state.catalogPerPage));
+    if (state.catalogPage > totalPages) state.catalogPage = totalPages;
+    const start = (state.catalogPage - 1) * state.catalogPerPage;
+    const pageItems = filtered.slice(start, start + state.catalogPerPage);
+
+    const hasFilters = state.search || state.brand !== 'ALL' || state.category !== 'ALL' || state.sellerWarehouseFilter !== 'ALL';
+    document.getElementById('resetFiltersBtn').classList.toggle('hidden', !hasFilters);
+    document.getElementById('catalogResultsMeta').innerHTML =
+      `Mostrando <strong>${pageItems.length}</strong> de <strong>${filtered.length}</strong> productos` +
+      (state.category !== 'ALL' ? ` en <strong>${esc(state.category)}</strong>` : '');
+
+    const grid = document.getElementById('productGrid');
+    const tableWrap = document.getElementById('sellerTableWrapper');
+    const emptyEl = document.getElementById('catalogEmptyState');
+
+    if (filtered.length === 0) {
+      grid.classList.add('hidden');
+      tableWrap.classList.add('hidden');
+      emptyEl.classList.remove('hidden');
+      document.getElementById('catalogPagination').innerHTML = '';
+      return;
+    }
+
+    emptyEl.classList.add('hidden');
+
+    if (isSeller && state.sellerLayout === 'table') {
+      grid.classList.add('hidden');
+      tableWrap.classList.remove('hidden');
+      renderSellerCompactTable(pageItems);
+    } else {
+      tableWrap.classList.add('hidden');
+      grid.classList.remove('hidden');
+      grid.innerHTML = pageItems.map((p) => buildProductCardHtml(p, isSeller)).join('');
+    }
+
+    renderPagination('catalogPagination', state.catalogPage, totalPages, (newPage) => {
+      state.catalogPage = newPage;
+      renderCatalogView();
+      window.scrollTo({ top: 180, behavior: 'smooth' });
+    });
+  }
+
+  function renderCategoryChips() {
+    const strip = document.getElementById('categoryChipsStrip');
+    const counts = {};
+    let totalInBrand = 0;
+    for (const p of state.products) {
+      if (state.brand !== 'ALL' && p.brand !== state.brand) continue;
+      if (state.onlyAvailable && !isProductAvailable(p)) continue;
+      totalInBrand++;
+      counts[p.category] = (counts[p.category] || 0) + 1;
+    }
+    const cats = Object.keys(counts).sort((a, b) => counts[b] - counts[a]);
+
+    strip.innerHTML = `
+      <button type="button" class="cat-chip ${state.category === 'ALL' ? 'active' : ''}" onclick="setCategoryFilter('ALL')">
+        Todas <span class="chip-count">(${totalInBrand})</span>
+      </button>
+      ${cats.map((cat) => `
+        <button type="button" class="cat-chip ${state.category === cat ? 'active' : ''}" onclick="setCategoryFilter('${esc(cat)}')">
+          ${esc(cat)} <span class="chip-count">(${counts[cat]})</span>
+        </button>
+      `).join('')}
+    `;
+  }
+
+  function buildProductCardHtml(p, isSeller) {
+    const st = getProductStatusInfo(p);
+    const isOut = !isProductAvailable(p);
+    const whs = getActiveWarehouses();
+    const margin = p.pvp - p.mayor;
+    const galleryDots = p.images.length > 1
+      ? `<div class="card-gallery-dots" onclick="event.stopPropagation()">
+          ${p.images.slice(0, 5).map((img, i) => `
+            <button type="button" class="gallery-dot ${i === 0 ? 'active' : ''}" title="Foto ${i + 1}"
+              onclick="previewCardImage(this, '${esc(img)}')"></button>
+          `).join('')}
+        </div>`
+      : '';
+
+    const sellerWhSection = isSeller
+      ? `<div class="wh-stock-list">
+          ${whs.map((w) => {
+            const qty = (p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0;
+            return `<span class="wh-chip ${qty > 0 ? 'has-stock' : ''}" title="${esc(w.name)}">
+              <span class="wh-dot" style="background:${esc(w.color || '#0d9488')}"></span>
+              ${esc(w.shortName || w.name)}: <strong class="tabular">${qty}</strong>
+            </span>`;
+          }).join('')}
+        </div>`
+      : '';
+
+    const costInfo = isSeller && state.sellerShowCost && state.settings.sellerCanSeeCost
+      ? `<span class="card-cost-pill tabular" title="Costo Mayorista / Margen">Costo ${formatMoney(p.mayor)} · +${formatMoney(margin)}</span>`
+      : '';
+
+    const actionsHtml = isSeller
+      ? `<div class="card-actions">
+          <button type="button" class="btn btn-accent btn-sm" onclick="addToCart('${esc(p.code)}')">+ Cotizar</button>
+          <button type="button" class="btn btn-outline btn-sm btn-icon-only" title="Copiar ficha para WhatsApp" onclick="copyProductPitch('${esc(p.code)}')">📋</button>
+          <button type="button" class="btn btn-outline btn-sm btn-icon-only" title="Compartir link directo" onclick="copyProductLink('${esc(p.code)}')">🔗</button>
+        </div>`
+      : `<div class="card-actions">
+          <button type="button" class="btn ${isOut ? 'btn-outline' : 'btn-primary'} btn-sm" onclick="addToCart('${esc(p.code)}')">
+            ${isOut ? 'Consultar' : '+ Agregar'}
+          </button>
+          <button type="button" class="btn btn-outline btn-sm btn-icon-only" title="Ver fotos y detalles" onclick="openProductDetailModal('${esc(p.code)}')">👁️</button>
+        </div>`;
+
+    return `
+      <article class="product-card ${isOut ? 'is-out' : ''}">
+        <div class="card-media" onclick="openProductDetailModal('${esc(p.code)}')">
+          <img src="${esc(p.image)}" alt="${esc(p.description)}" loading="lazy" onerror="this.src='images/placeholder.svg'" />
+          <div class="card-badges-top">
+            <span class="brand-tag ${p.brand === 'MOMENTOP' ? 'momentop' : ''}">${esc(p.brand)}</span>
+            <span class="status-badge ${st.cls}">${esc(st.label)}</span>
+          </div>
+          ${galleryDots}
+        </div>
+        <div class="card-body">
+          <div class="card-sku-row">
+            <span class="card-sku">${esc(p.code)}</span>
+            <span>${p.images.length} ${p.images.length === 1 ? 'foto' : 'fotos'}</span>
+          </div>
+          <h3 class="card-title" onclick="openProductDetailModal('${esc(p.code)}')">${esc(p.description)}</h3>
+          <div class="card-category">${esc(p.category)}</div>
+          <div class="card-price-row">
+            <span class="card-price tabular">${formatMoney(p.pvp)}</span>
+            ${costInfo}
+          </div>
+          ${sellerWhSection}
+          ${actionsHtml}
+        </div>
+      </article>
+    `;
+  }
+
+  function renderSellerCompactTable(items) {
+    const whs = getActiveWarehouses();
+    const showCost = state.sellerShowCost && state.settings.sellerCanSeeCost;
+    const thead = document.getElementById('sellerTableHead');
+    const tbody = document.getElementById('sellerTableBody');
+
+    thead.innerHTML = `
+      <tr>
+        <th>Producto</th>
+        <th>Marca / Categoría</th>
+        <th>PVP</th>
+        ${showCost ? '<th>Mayor / Margen</th>' : ''}
+        ${whs.map((w) => `<th>${esc(w.shortName || w.name)}</th>`).join('')}
+        <th>Total</th>
+        <th>Acciones</th>
+      </tr>
+    `;
+
+    tbody.innerHTML = items.map((p) => {
+      const st = getProductStatusInfo(p);
+      return `
+        <tr>
+          <td>
+            <div class="table-prod-cell">
+              <img class="table-thumb" src="${esc(p.image)}" alt="${esc(p.description)}" loading="lazy" onerror="this.src='images/placeholder.svg'" onclick="openProductDetailModal('${esc(p.code)}')" />
+              <div>
+                <div style="font-weight:700;cursor:pointer;" onclick="openProductDetailModal('${esc(p.code)}')">${esc(p.description)}</div>
+                <div style="font-size:0.75rem;color:var(--text-muted);">${esc(p.code)} ${p.color ? '· ' + esc(p.color) : ''}</div>
+              </div>
+            </div>
+          </td>
+          <td>
+            <span class="brand-tag ${p.brand === 'MOMENTOP' ? 'momentop' : ''}">${esc(p.brand)}</span>
+            <div style="font-size:0.74rem;color:var(--text-secondary);margin-top:3px;">${esc(p.category)}</div>
+          </td>
+          <td class="tabular" style="font-weight:800;">${formatMoney(p.pvp)}</td>
+          ${showCost ? `<td class="tabular" style="font-size:0.78rem;">${formatMoney(p.mayor)}<div style="color:var(--success);font-weight:700;">+${formatMoney(p.pvp - p.mayor)}</div></td>` : ''}
+          ${whs.map((w) => {
+            const qty = (p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0;
+            return `<td class="tabular" style="font-weight:700;color:${qty > 0 ? 'var(--success)' : 'var(--text-muted)'};">${qty}</td>`;
+          }).join('')}
+          <td><span class="status-badge ${st.cls}">${esc(st.label)}</span></td>
+          <td>
+            <div style="display:flex;gap:5px;">
+              <button type="button" class="btn btn-accent btn-xs" onclick="addToCart('${esc(p.code)}')">+ Cotizar</button>
+              <button type="button" class="btn btn-outline btn-xs" onclick="copyProductPitch('${esc(p.code)}')" title="Copiar ficha">📋</button>
+              <button type="button" class="btn btn-outline btn-xs" onclick="copyProductLink('${esc(p.code)}')" title="Copiar enlace">🔗</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  }
+
+  window.previewCardImage = function (dotBtn, imgUrl) {
+    const media = dotBtn.closest('.card-media');
+    if (!media) return;
+    const img = media.querySelector('img');
+    if (img) img.src = imgUrl;
+    media.querySelectorAll('.gallery-dot').forEach((d) => d.classList.remove('active'));
+    dotBtn.classList.add('active');
+  };
+
+  window.handleCatalogSearch = function (val) {
+    state.search = val;
+    state.catalogPage = 1;
+    renderCatalogView();
+  };
+
+  window.clearCatalogSearch = function () {
+    state.search = '';
+    state.catalogPage = 1;
+    renderCatalogView();
+  };
+
+  window.setBrandFilter = function (brand) {
+    state.brand = brand;
+    state.category = 'ALL';
+    state.catalogPage = 1;
+    renderCatalogView();
+  };
+
+  window.setCategoryFilter = function (cat) {
+    state.category = cat;
+    state.catalogPage = 1;
+    renderCatalogView();
+  };
+
+  window.setSortFilter = function (sort) {
+    state.sort = sort;
+    state.catalogPage = 1;
+    renderCatalogView();
+  };
+
+  window.toggleOnlyAvailable = function (checked) {
+    state.onlyAvailable = Boolean(checked);
+    state.catalogPage = 1;
+    renderCatalogView();
+  };
+
+  window.setSellerWarehouseFilter = function (whId) {
+    state.sellerWarehouseFilter = whId;
+    state.catalogPage = 1;
+    renderCatalogView();
+  };
+
+  window.toggleSellerCostView = function (checked) {
+    state.sellerShowCost = Boolean(checked);
+    renderCatalogView();
+  };
+
+  window.setSellerLayout = function (layout) {
+    state.sellerLayout = layout;
+    renderCatalogView();
+  };
+
+  window.resetCatalogFilters = function () {
+    state.search = '';
+    state.brand = 'ALL';
+    state.category = 'ALL';
+    state.sellerWarehouseFilter = 'ALL';
+    state.sort = 'featured';
+    state.catalogPage = 1;
+    renderCatalogView();
+  };
+
+  // ==========================================================================
+  // PRODUCT DETAIL LIGHTBOX MODAL
+  // ==========================================================================
+  window.openProductDetailModal = function (code) {
+    const p = findProduct(code);
+    if (!p) return;
+    state.detailProductCode = p.code;
+    state.detailImageIdx = 0;
+
+    const modal = document.getElementById('productDetailModal');
+    const brandTag = document.getElementById('detailBrandTag');
+    brandTag.textContent = p.brand;
+    brandTag.className = `brand-tag ${p.brand === 'MOMENTOP' ? 'momentop' : ''}`;
+    document.getElementById('detailModalTitle').textContent = p.code;
+
+    renderDetailModalBody(p);
+    modal.classList.remove('hidden');
+  };
+
+  function renderDetailModalBody(p) {
+    const st = getProductStatusInfo(p);
+    const isSellerOrAdmin = state.mode === 'vendedores' || state.mode === 'admin';
+    const whs = getActiveWarehouses();
+    const activeImg = p.images[state.detailImageIdx] || p.image || 'images/placeholder.svg';
+
+    const thumbsHtml = p.images.length > 1
+      ? `<div class="detail-thumbs">
+          ${p.images.map((img, i) => `
+            <button type="button" class="detail-thumb ${i === state.detailImageIdx ? 'active' : ''}" onclick="selectDetailImage(${i})">
+              <img src="${esc(img)}" alt="Vista ${i + 1}" onerror="this.src='images/placeholder.svg'" />
+            </button>
+          `).join('')}
+        </div>`
+      : '';
+
+    const warehouseBox = isSellerOrAdmin
+      ? `<div style="background:#f8fafc;border:1px solid var(--border);border-radius:var(--radius-sm);padding:0.85rem;">
+          <div style="font-size:0.74rem;font-weight:700;text-transform:uppercase;color:var(--text-secondary);margin-bottom:0.5rem;">Stock por Almacén (Total: ${p.stock} uds)</div>
+          <div class="wh-stock-list" style="border:none;padding:0;">
+            ${whs.map((w) => {
+              const qty = (p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0;
+              return `<span class="wh-chip ${qty > 0 ? 'has-stock' : ''}">
+                <span class="wh-dot" style="background:${esc(w.color || '#0d9488')}"></span>
+                ${esc(w.name)}: <strong class="tabular">${qty}</strong>
+              </span>`;
+            }).join('')}
+          </div>
+        </div>`
+      : '';
+
+    const costLine = isSellerOrAdmin && (state.mode === 'admin' || (state.sellerShowCost && state.settings.sellerCanSeeCost))
+      ? `<div style="font-size:0.82rem;color:var(--text-secondary);">Costo Mayor: <strong class="tabular">${formatMoney(p.mayor)}</strong> · Margen: <strong class="tabular" style="color:var(--success);">${formatMoney(p.pvp - p.mayor)}</strong></div>`
+      : '';
+
+    document.getElementById('productDetailBody').innerHTML = `
+      <div class="detail-layout">
+        <div>
+          <div class="detail-stage">
+            <img id="detailMainImg" src="${esc(activeImg)}" alt="${esc(p.description)}" onerror="this.src='images/placeholder.svg'" />
+          </div>
+          ${thumbsHtml}
+        </div>
+        <div class="detail-info">
+          <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+            <span class="status-badge ${st.cls}">${esc(st.label)}</span>
+            <span style="font-size:0.78rem;color:var(--text-muted);">${esc(p.category)}</span>
+          </div>
+          <h2 style="font-family:var(--font-display);font-size:1.35rem;line-height:1.25;">${esc(p.description)}</h2>
+
+          <div class="detail-price-box">
+            <div>
+              <div style="font-size:0.72rem;font-weight:700;text-transform:uppercase;color:var(--text-muted);">Precio PVP</div>
+              <div class="detail-price tabular">${formatMoney(p.pvp)}</div>
+              ${costLine}
+            </div>
+          </div>
+
+          ${warehouseBox}
+
+          <div class="specs-grid">
+            <div class="spec-item"><div class="spec-label">SKU</div><div class="spec-val">${esc(p.code)}</div></div>
+            <div class="spec-item"><div class="spec-label">Marca</div><div class="spec-val">${esc(p.brand)}</div></div>
+            ${p.colorFull || p.color ? `<div class="spec-item"><div class="spec-label">Color</div><div class="spec-val">${esc(p.colorFull || p.color)}</div></div>` : ''}
+            ${p.model ? `<div class="spec-item"><div class="spec-label">Modelo</div><div class="spec-val">${esc(p.model)}</div></div>` : ''}
+            ${p.upc ? `<div class="spec-item"><div class="spec-label">UPC</div><div class="spec-val">${esc(p.upc)}</div></div>` : ''}
+          </div>
+
+          ${p.notes ? `<div style="font-size:0.84rem;color:var(--text-secondary);background:#f8fafc;padding:0.75rem;border-radius:8px;border:1px solid var(--border);">${esc(p.notes)}</div>` : ''}
+
+          <div style="display:flex;gap:0.55rem;flex-wrap:wrap;margin-top:auto;padding-top:0.5rem;">
+            <button type="button" class="btn btn-accent" style="flex:1;" onclick="addToCart('${esc(p.code)}'); closeProductDetailModal(); openCartDrawer();">
+              + Agregar al Pedido
+            </button>
+            <button type="button" class="btn btn-whatsapp" onclick="inquireSingleProductWhatsApp('${esc(p.code)}')">
+              💬 WhatsApp
+            </button>
+            <button type="button" class="btn btn-outline" onclick="copyProductLink('${esc(p.code)}')" title="Copiar link del producto">
+              🔗 Link
+            </button>
+            ${state.mode === 'vendedores' ? `<button type="button" class="btn btn-outline" onclick="copyProductPitch('${esc(p.code)}')">📋 Ficha</button>` : ''}
+            ${state.mode === 'admin' ? `<button type="button" class="btn btn-primary" onclick="closeProductDetailModal(); openProductEditor('${esc(p.code)}')">✏️ Editar</button>` : ''}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  window.selectDetailImage = function (idx) {
+    const p = findProduct(state.detailProductCode);
+    if (!p) return;
+    state.detailImageIdx = idx;
+    renderDetailModalBody(p);
+  };
+
+  window.closeProductDetailModal = function () {
+    document.getElementById('productDetailModal').classList.add('hidden');
+    state.detailProductCode = null;
+  };
+
+  // ==========================================================================
+  // CART / WHATSAPP QUOTE BUILDER
+  // ==========================================================================
+  window.addToCart = function (code) {
+    const p = findProduct(code);
+    if (!p) return;
+    const existing = state.cart.find((item) => item.code.toUpperCase() === p.code.toUpperCase());
+    if (existing) existing.qty += 1;
+    else state.cart.push({ code: p.code, qty: 1 });
+    saveCartLocal();
+    updateCartBadge();
+    showToast(`Agregado: ${p.description}`, 'success');
+  };
+
+  window.updateCartQty = function (code, delta) {
+    const idx = state.cart.findIndex((i) => i.code.toUpperCase() === code.toUpperCase());
+    if (idx < 0) return;
+    state.cart[idx].qty += delta;
+    if (state.cart[idx].qty <= 0) state.cart.splice(idx, 1);
+    saveCartLocal();
+    updateCartBadge();
+    renderCartDrawer();
+  };
+
+  window.clearCart = function () {
+    state.cart = [];
+    saveCartLocal();
+    updateCartBadge();
+    renderCartDrawer();
+  };
+
+  function updateCartBadge() {
+    const totalQty = state.cart.reduce((s, i) => s + i.qty, 0);
+    const badge = document.getElementById('cartCountBadge');
+    if (badge) badge.textContent = totalQty;
+  }
+
+  window.openCartDrawer = function () {
+    renderCartDrawer();
+    document.getElementById('cartDrawer').classList.remove('hidden');
+  };
+
+  window.closeCartDrawer = function () {
+    document.getElementById('cartDrawer').classList.add('hidden');
+  };
+
+  function renderCartDrawer() {
+    const listEl = document.getElementById('cartItemsList');
+    const subEl = document.getElementById('cartDrawerSubtitle');
+    const totEl = document.getElementById('cartTotalAmount');
+
+    const resolved = state.cart
+      .map((item) => ({ item, product: findProduct(item.code) }))
+      .filter((x) => x.product);
+
+    const totalItems = resolved.reduce((s, x) => s + x.item.qty, 0);
+    const totalAmount = resolved.reduce((s, x) => s + x.item.qty * x.product.pvp, 0);
+
+    subEl.textContent = `${totalItems} ${totalItems === 1 ? 'artículo' : 'artículos'} seleccionados`;
+    totEl.textContent = formatMoney(totalAmount);
+
+    if (resolved.length === 0) {
+      listEl.innerHTML = `
+        <div class="empty-state" style="margin-top:2rem;">
+          <p style="font-weight:600;color:var(--text-primary);margin-bottom:0.3rem;">Tu lista está vacía</p>
+          <p style="font-size:0.82rem;">Agrega productos del catálogo para armar tu pedido o cotización y enviarla por WhatsApp.</p>
+        </div>
+      `;
+      return;
+    }
+
+    listEl.innerHTML = resolved.map(({ item, product }) => `
+      <div class="cart-item">
+        <img src="${esc(product.image)}" alt="${esc(product.description)}" onerror="this.src='images/placeholder.svg'" />
+        <div style="flex:1;min-width:0;">
+          <div style="font-size:0.83rem;font-weight:700;line-height:1.25;">${esc(product.description)}</div>
+          <div style="font-size:0.73rem;color:var(--text-muted);margin:2px 0 6px;">${esc(product.code)} · ${formatMoney(product.pvp)} c/u</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <div class="stock-stepper">
+              <button type="button" onclick="updateCartQty('${esc(product.code)}', -1)">−</button>
+              <input type="text" value="${item.qty}" readonly />
+              <button type="button" onclick="updateCartQty('${esc(product.code)}', 1)">+</button>
+            </div>
+            <strong class="tabular" style="font-size:0.9rem;">${formatMoney(product.pvp * item.qty)}</strong>
+          </div>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  function buildCartMessageText() {
+    const resolved = state.cart
+      .map((item) => ({ item, product: findProduct(item.code) }))
+      .filter((x) => x.product);
+    if (resolved.length === 0) return '';
+
+    const name = (document.getElementById('cartCustomerName')?.value || '').trim();
+    const city = (document.getElementById('cartCustomerCity')?.value || '').trim();
+    const total = resolved.reduce((s, x) => s + x.item.qty * x.product.pvp, 0);
+
+    const lines = [
+      `Hola! Quiero consultar/confirmar el siguiente pedido de *${state.settings.storeName || 'Tempo Inventario'}*:`,
+      ''
+    ];
+    resolved.forEach(({ item, product }, idx) => {
+      lines.push(`${idx + 1}. *${product.description}* (${product.code})`);
+      lines.push(`   Cant: ${item.qty} × ${formatMoney(product.pvp)} = *${formatMoney(product.pvp * item.qty)}*`);
+    });
+    lines.push('');
+    lines.push(`*Total estimado: ${formatMoney(total)}*`);
+    if (name) lines.push(`Cliente: ${name}`);
+    if (city) lines.push(`Ciudad / Sede: ${city}`);
+    return lines.join('\n');
+  }
+
+  window.sendCartToWhatsApp = function () {
+    const text = buildCartMessageText();
+    if (!text) {
+      showToast('Agrega al menos un producto primero.', 'warning');
+      return;
+    }
+    const phone = (state.settings.whatsappPhone || '').replace(/\D/g, '');
+    const url = phone
+      ? `https://wa.me/${phone}?text=${encodeURIComponent(text)}`
+      : `https://wa.me/?text=${encodeURIComponent(text)}`;
+    window.open(url, '_blank', 'noopener');
+  };
+
+  window.copyCartQuoteText = function () {
+    const text = buildCartMessageText();
+    if (!text) {
+      showToast('Tu lista está vacía.', 'warning');
+      return;
+    }
+    copyToClipboard(text, 'Cotización copiada lista para pegar en WhatsApp');
+  };
+
+  window.inquireSingleProductWhatsApp = function (code) {
+    const p = findProduct(code);
+    if (!p) return;
+    const link = buildAppUrl({ modo: 'clientes', producto: p.code });
+    const text = `Hola! Me interesa este producto de *${state.settings.storeName}*:\n• *${p.description}* (${p.code})\n• Precio PVP: *${formatMoney(p.pvp)}*\n${link}`;
+    const phone = (state.settings.whatsappPhone || '').replace(/\D/g, '');
+    const url = phone
+      ? `https://wa.me/${phone}?text=${encodeURIComponent(text)}`
+      : `https://wa.me/?text=${encodeURIComponent(text)}`;
+    window.open(url, '_blank', 'noopener');
+  };
+
+  // ==========================================================================
+  // SHAREABLE LINKS & SELLER PITCH HELPERS
+  // ==========================================================================
+  function buildAppUrl(paramsObj) {
+    const base = window.location.href.split('?')[0].split('#')[0];
+    const params = new URLSearchParams();
+    Object.entries(paramsObj || {}).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '' && v !== 'ALL') {
+        params.set(k, v);
+      }
+    });
+    const qs = params.toString();
+    return qs ? `${base}?${qs}` : base;
+  }
+
+  window.openShareModal = function () {
+    document.getElementById('shareLinkClients').value = buildAppUrl({ modo: 'clientes' });
+    document.getElementById('shareLinkSellers').value = buildAppUrl({ modo: 'vendedores' });
+    document.getElementById('shareLinkAdmin').value = buildAppUrl({ modo: 'admin' });
+    document.getElementById('shareModal').classList.remove('hidden');
+  };
+
+  window.closeShareModal = function () {
+    document.getElementById('shareModal').classList.add('hidden');
+  };
+
+  window.copyInputLink = function (inputId) {
+    const el = document.getElementById(inputId);
+    if (el) copyToClipboard(el.value, 'Enlace copiado');
+  };
+
+  window.shareCatalogOnWhatsApp = function (targetMode) {
+    const link = buildAppUrl({ modo: targetMode });
+    const text = targetMode === 'vendedores'
+      ? `🤝 *Portal de Vendedores — ${state.settings.storeName}*\nConsulta el inventario y stock actualizado por sede aquí:\n${link}`
+      : `✨ *Catálogo en Línea — ${state.settings.storeName}*\nMira nuestros productos Cubitt y Momentop disponibles aquí:\n${link}`;
+    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener');
+  };
+
+  window.copyProductLink = function (code) {
+    const link = buildAppUrl({ modo: 'clientes', producto: code });
+    copyToClipboard(link, `Enlace de ${code} copiado`);
+  };
+
+  window.copyProductPitch = function (code) {
+    const p = findProduct(code);
+    if (!p) return;
+    const link = buildAppUrl({ modo: 'clientes', producto: p.code });
+    const text = [
+      `✨ *${p.description}*`,
+      `🏷️ Marca: ${p.brand} | Código: ${p.code}`,
+      `💵 Precio: *${formatMoney(p.pvp)}*`,
+      `📦 Estado: ${isProductAvailable(p) ? 'Disponible ✅' : 'Agotado ❌'}`,
+      `🔗 Ver fotos: ${link}`
+    ].join('\n');
+    copyToClipboard(text, `Ficha de ${p.code} copiada para WhatsApp`);
+  };
+
+  window.copyFilteredClientLink = function () {
+    const link = buildAppUrl({
+      modo: 'clientes',
+      marca: state.brand,
+      cat: state.category,
+      q: state.search
+    });
+    copyToClipboard(link, 'Enlace del catálogo filtrado copiado para clientes');
+  };
+
+  // ==========================================================================
+  // ADMIN PANEL: AUTH, TABS & KPI DASHBOARD
+  // ==========================================================================
+  window.handleAdminLogin = function (e) {
+    e.preventDefault();
+    const input = document.getElementById('adminPinInput');
+    const val = (input.value || '').trim();
+    const expected = String(state.settings.adminPin || 'tempo2026').trim();
+    if (val === expected) {
+      state.adminUnlocked = true;
+      sessionStorage.setItem(KEYS.ADMIN_AUTH, '1');
+      input.value = '';
+      renderAdminView();
+      showToast('Panel Administrador desbloqueado', 'success');
+    } else {
+      showToast('Clave incorrecta. Intenta de nuevo.', 'error');
+      input.select();
+    }
+  };
+
+  window.handleAdminLogout = function () {
+    state.adminUnlocked = false;
+    sessionStorage.removeItem(KEYS.ADMIN_AUTH);
+    renderAdminView();
+    showToast('Sesión de administrador cerrada', 'info');
+  };
+
+  window.switchAdminTab = function (tab) {
+    state.adminTab = tab;
+    document.querySelectorAll('.admin-tab-btn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.admintab === tab);
+    });
+    ['inventory', 'transfers', 'kardex', 'settings', 'cloud'].forEach((t) => {
+      document.getElementById(`adminTab-${t}`).classList.toggle('hidden', t !== tab);
+    });
+    renderActiveAdminTab();
+  };
+
+  function renderAdminView() {
+    document.getElementById('adminLockScreen').classList.toggle('hidden', state.adminUnlocked);
+    document.getElementById('adminWorkspace').classList.toggle('hidden', !state.adminUnlocked);
+    if (state.adminUnlocked) {
+      renderActiveAdminTab();
+    }
+  }
+
+  function renderActiveAdminTab() {
+    if (state.adminTab === 'inventory') renderAdminInventory();
+    else if (state.adminTab === 'transfers') renderTransfersTab();
+    else if (state.adminTab === 'kardex') renderKardexTable();
+    else if (state.adminTab === 'settings') renderSettingsTab();
+    else if (state.adminTab === 'cloud') renderCloudTab();
+  }
+
+  function renderAdminInventory() {
+    const whs = getActiveWarehouses();
+    const totalSkus = state.products.length;
+    const totalUnits = state.products.reduce((s, p) => s + p.stock, 0);
+    const totalPvpVal = state.products.reduce((s, p) => s + p.stock * p.pvp, 0);
+    const totalCostVal = state.products.reduce((s, p) => s + p.stock * p.mayor, 0);
+    const totalProfit = totalPvpVal - totalCostVal;
+    const marginPct = totalPvpVal > 0 ? (totalProfit / totalPvpVal) * 100 : 0;
+    const roiPct = totalCostVal > 0 ? (totalProfit / totalCostVal) * 100 : 0;
+    const lowStock = state.products.filter((p) => p.stock > 0 && p.stock <= (p.minStock || 3)).length;
+    const outOfStock = state.products.filter((p) => !isProductAvailable(p)).length;
+
+    const whSummaryLine = whs.map((w) => {
+      const u = state.products.reduce((acc, p) => acc + ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0), 0);
+      return `${esc(w.shortName || w.name)}: <strong>${u}</strong>`;
+    }).join(' · ');
+
+    const whCostLine = whs.map((w) => {
+      const v = state.products.reduce((acc, p) => acc + ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0) * p.mayor, 0);
+      return `${esc(w.shortName || w.name)}: <strong class="tabular">${formatMoney(v)}</strong>`;
+    }).join(' · ');
+
+    const whPvpLine = whs.map((w) => {
+      const v = state.products.reduce((acc, p) => acc + ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0) * p.pvp, 0);
+      return `${esc(w.shortName || w.name)}: <strong class="tabular">${formatMoney(v)}</strong>`;
+    }).join(' · ');
+
+    document.getElementById('adminKpiGrid').innerHTML = `
+      <div class="kpi-card">
+        <div class="kpi-label">Unidades en Stock</div>
+        <div class="kpi-value tabular" style="color:var(--accent-hover);">${totalUnits.toLocaleString('es-VE')} <span style="font-size:0.82rem;color:var(--text-muted);font-weight:600;">uds</span></div>
+        <div class="kpi-sub">${whSummaryLine}</div>
+      </div>
+      <div class="kpi-card kpi-buy">
+        <div class="kpi-label">Valorizado · Precio Compra</div>
+        <div class="kpi-value tabular" style="color:var(--blue);">${formatMoney(totalCostVal)}</div>
+        <div class="kpi-sub">${whCostLine}</div>
+      </div>
+      <div class="kpi-card kpi-sell">
+        <div class="kpi-label">Valorizado · Precio Venta</div>
+        <div class="kpi-value tabular" style="color:var(--text-primary);">${formatMoney(totalPvpVal)}</div>
+        <div class="kpi-sub">${whPvpLine}</div>
+      </div>
+      <div class="kpi-card kpi-profit">
+        <div class="kpi-label">Ganancia Proyectada</div>
+        <div class="kpi-value tabular" style="color:var(--success);">+${formatMoney(totalProfit)}</div>
+        <div class="kpi-sub">Margen: <strong>${marginPct.toFixed(1)}%</strong> · Retorno: <strong>+${roiPct.toFixed(0)}%</strong></div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Catálogo y Alertas</div>
+        <div class="kpi-value tabular">${totalSkus} <span style="font-size:0.82rem;color:var(--text-muted);font-weight:600;">SKUs</span></div>
+        <div class="kpi-sub"><strong style="color:${lowStock > 0 ? 'var(--warning)' : 'var(--success)'};">${lowStock} bajos</strong> · ${outOfStock} agotados</div>
+      </div>
+    `;
+
+    // Populate category dropdown preserving current selection
+    const catSelect = document.getElementById('adminCategoryFilter');
+    const prevCat = catSelect.value || 'ALL';
+    const cats = [...new Set(state.products.map((p) => p.category))].sort();
+    catSelect.innerHTML = `<option value="ALL">Todas las categorías (${cats.length})</option>` +
+      cats.map((c) => `<option value="${esc(c)}" ${c === prevCat ? 'selected' : ''}>${esc(c)}</option>`).join('');
+
+    // Filter products
+    const q = (document.getElementById('adminSearchInput').value || '').trim().toLowerCase();
+    const brandF = document.getElementById('adminBrandFilter').value;
+    const catF = catSelect.value;
+    const statusF = document.getElementById('adminStatusFilter').value;
+
+    const filtered = state.products.filter((p) => {
+      if (brandF !== 'ALL' && p.brand !== brandF) return false;
+      if (catF !== 'ALL' && p.category !== catF) return false;
+      if (statusF === 'DISPONIBLE' && !isProductAvailable(p)) return false;
+      if (statusF === 'STOCK_POSITIVE' && p.stock <= 0) return false;
+      if (statusF === 'BAJO' && !(p.stock > 0 && p.stock <= (p.minStock || 3))) return false;
+      if (statusF === 'AGOTADO' && isProductAvailable(p)) return false;
+      if (q) {
+        const hay = `${p.code} ${p.description} ${p.category} ${p.brand} ${p.upc} ${p.color}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const totalPages = Math.max(1, Math.ceil(filtered.length / state.adminPerPage));
+    if (state.adminPage > totalPages) state.adminPage = totalPages;
+    const start = (state.adminPage - 1) * state.adminPerPage;
+    const pageRows = filtered.slice(start, start + state.adminPerPage);
+
+    const filtUnits = filtered.reduce((s, p) => s + p.stock, 0);
+    const filtCost = filtered.reduce((s, p) => s + p.stock * p.mayor, 0);
+    const filtPvp = filtered.reduce((s, p) => s + p.stock * p.pvp, 0);
+    const isFiltered = Boolean(q || brandF !== 'ALL' || catF !== 'ALL' || statusF !== 'ALL');
+
+    document.getElementById('adminResultsMeta').innerHTML =
+      `Mostrando <strong>${pageRows.length}</strong> de <strong>${filtered.length}</strong> productos` +
+      (isFiltered
+        ? ` · <strong>${filtUnits} uds</strong> · Compra: <strong class="tabular" style="color:var(--blue);">${formatMoney(filtCost)}</strong> · Venta: <strong class="tabular" style="color:var(--accent-hover);">${formatMoney(filtPvp)}</strong>`
+        : '');
+
+    document.getElementById('adminTableHead').innerHTML = `
+      <tr>
+        <th>Producto</th>
+        <th>Estado</th>
+        <th>Costo ($)</th>
+        <th>PVP ($)</th>
+        ${whs.map((w) => `<th><span style="display:inline-flex;align-items:center;gap:5px;"><span class="wh-dot" style="background:${esc(w.color || '#0d9488')}"></span>${esc(w.shortName || w.name)}</span></th>`).join('')}
+        <th>Total</th>
+        <th>Acciones</th>
+      </tr>
+    `;
+
+    document.getElementById('adminTableBody').innerHTML = pageRows.map((p) => `
+      <tr>
+        <td>
+          <div class="table-prod-cell">
+            <img class="table-thumb" src="${esc(p.image)}" alt="${esc(p.description)}" loading="lazy" onerror="this.src='images/placeholder.svg'" onclick="openProductDetailModal('${esc(p.code)}')" />
+            <div>
+              <div style="font-weight:700;line-height:1.25;">${esc(p.description)}</div>
+              <div style="font-size:0.74rem;color:var(--text-muted);display:flex;gap:6px;align-items:center;margin-top:2px;">
+                <span class="card-sku">${esc(p.code)}</span>
+                <span>${esc(p.brand)}</span>
+                <span>· ${esc(p.category)}</span>
+              </div>
+            </div>
+          </div>
+        </td>
+        <td>
+          <select class="select-control" style="height:30px;font-size:0.75rem;padding:0 6px;" onchange="inlineUpdateStatus('${esc(p.code)}', this.value)">
+            <option value="DISPONIBLE" ${p.status === 'DISPONIBLE' ? 'selected' : ''}>🟢 Disponible</option>
+            <option value="BAJO_PEDIDO" ${p.status === 'BAJO_PEDIDO' ? 'selected' : ''}>🔵 Bajo pedido</option>
+            <option value="AGOTADO" ${p.status === 'AGOTADO' ? 'selected' : ''}>🔴 Agotado</option>
+          </select>
+        </td>
+        <td>
+          <input type="number" step="0.01" min="0" class="inline-price-input tabular" value="${p.mayor}" onchange="inlineUpdatePrice('${esc(p.code)}', 'mayor', this.value)" />
+        </td>
+        <td>
+          <input type="number" step="0.01" min="0" class="inline-price-input tabular" value="${p.pvp}" onchange="inlineUpdatePrice('${esc(p.code)}', 'pvp', this.value)" />
+        </td>
+        ${whs.map((w) => {
+          const qty = (p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0;
+          return `
+            <td>
+              <div class="stock-stepper">
+                <button type="button" onclick="inlineStepStock('${esc(p.code)}', '${esc(w.id)}', -1)">−</button>
+                <input type="number" min="0" class="tabular" value="${qty}" onchange="inlineSetStock('${esc(p.code)}', '${esc(w.id)}', this.value)" />
+                <button type="button" onclick="inlineStepStock('${esc(p.code)}', '${esc(w.id)}', 1)">+</button>
+              </div>
+            </td>
+          `;
+        }).join('')}
+        <td class="tabular" style="font-weight:800;font-size:0.92rem;color:${p.stock > 0 ? 'var(--success)' : 'var(--text-muted)'};">${p.stock}</td>
+        <td>
+          <div style="display:flex;gap:4px;">
+            <button type="button" class="btn btn-outline btn-xs" onclick="openQuickAdjustModal('${esc(p.code)}')" title="Entrada / Salida">±</button>
+            <button type="button" class="btn btn-outline btn-xs" onclick="openProductEditor('${esc(p.code)}')" title="Editar producto y fotos">✏️</button>
+            <button type="button" class="btn btn-danger btn-xs" onclick="deleteProductAdmin('${esc(p.code)}')" title="Eliminar">🗑️</button>
+          </div>
+        </td>
+      </tr>
+    `).join('');
+
+    renderPagination('adminPagination', state.adminPage, totalPages, (newPage) => {
+      state.adminPage = newPage;
+      renderAdminInventory();
+    });
+  }
+
+  window.handleAdminFilterChange = function () {
+    state.adminPage = 1;
+    renderAdminInventory();
+  };
+
+  function persistProductChange(p) {
+    p.stock = computeTotalStock(p);
+    p.updatedAt = new Date().toISOString();
+    saveProductsLocal();
+    if (window.TempoSync && window.TempoSync.connected) {
+      window.TempoSync.upsertProduct(p);
+    }
+  }
+
+  window.inlineStepStock = function (code, whId, delta) {
+    const p = findProduct(code);
+    if (!p) return;
+    const prev = (p.stockByWarehouse && p.stockByWarehouse[whId]) || 0;
+    const next = Math.max(0, prev + delta);
+    if (next === prev) return;
+    p.stockByWarehouse[whId] = next;
+    const newTotal = computeTotalStock(p);
+    p.status = newTotal > 0 ? 'DISPONIBLE' : 'AGOTADO';
+    persistProductChange(p);
+    recordMovement({
+      type: delta > 0 ? 'ENTRADA' : 'SALIDA',
+      productCode: p.code,
+      productName: p.description,
+      warehouseFrom: delta < 0 ? whId : '',
+      warehouseTo: delta > 0 ? whId : '',
+      quantity: Math.abs(delta),
+      prevStock: prev,
+      newStock: next,
+      note: 'Ajuste rápido en tabla'
+    });
+    renderAdminInventory();
+  };
+
+  window.inlineSetStock = function (code, whId, rawVal) {
+    const p = findProduct(code);
+    if (!p) return;
+    const prev = (p.stockByWarehouse && p.stockByWarehouse[whId]) || 0;
+    const next = Math.max(0, parseInt(rawVal, 10) || 0);
+    if (next === prev) return;
+    p.stockByWarehouse[whId] = next;
+    const newTotal = computeTotalStock(p);
+    p.status = newTotal > 0 ? 'DISPONIBLE' : 'AGOTADO';
+    persistProductChange(p);
+    recordMovement({
+      type: 'AJUSTE',
+      productCode: p.code,
+      productName: p.description,
+      warehouseTo: whId,
+      quantity: Math.abs(next - prev),
+      prevStock: prev,
+      newStock: next,
+      note: 'Edición directa en tabla'
+    });
+    renderAdminInventory();
+    showToast(`Stock de ${p.code} actualizado (${next})`, 'success');
+  };
+
+  window.inlineUpdatePrice = function (code, field, rawVal) {
+    const p = findProduct(code);
+    if (!p) return;
+    const val = Math.max(0, parseFloat(rawVal) || 0);
+    p[field] = Math.round(val * 100) / 100;
+    persistProductChange(p);
+    renderAdminInventory();
+    showToast(`${field === 'pvp' ? 'PVP' : 'Costo'} de ${p.code} actualizado a ${formatMoney(p[field])}`, 'success');
+  };
+
+  window.inlineUpdateStatus = function (code, newStatus) {
+    const p = findProduct(code);
+    if (!p) return;
+    p.status = newStatus;
+    persistProductChange(p);
+    showToast(`Estado de ${p.code}: ${newStatus}`, 'success');
+  };
+
+  window.deleteProductAdmin = function (code) {
+    const p = findProduct(code);
+    if (!p) return;
+    if (!confirm(`¿Seguro que deseas eliminar "${p.description}" (${p.code}) del inventario?`)) return;
+    state.products = state.products.filter((x) => x.code.toUpperCase() !== p.code.toUpperCase());
+    saveProductsLocal();
+    if (window.TempoSync && window.TempoSync.connected) {
+      window.TempoSync.deleteProduct(p.code);
+    }
+    renderAdminInventory();
+    showToast(`Producto ${p.code} eliminado`, 'warning');
+  };
+
+  // ==========================================================================
+  // PRODUCT EDITOR MODAL (CREATE / EDIT + MULTI-PHOTO MANAGER)
+  // ==========================================================================
+  window.openProductEditor = function (code = null) {
+    const p = code ? findProduct(code) : null;
+    document.getElementById('editorModalTitle').textContent = p ? `Editar Producto: ${p.code}` : 'Nuevo Producto';
+    document.getElementById('editOriginalCode').value = p ? p.code : '';
+    document.getElementById('editCode').value = p ? p.code : '';
+    document.getElementById('editBrand').value = p ? p.brand : 'CUBITT';
+    document.getElementById('editDescription').value = p ? p.description : '';
+    document.getElementById('editCategory').value = p ? p.category : '';
+    document.getElementById('editStatus').value = p ? p.status : 'DISPONIBLE';
+    document.getElementById('editPvp').value = p ? p.pvp : '';
+    document.getElementById('editMayor').value = p ? p.mayor : 0;
+    document.getElementById('editColor').value = p ? (p.colorFull || p.color || '') : '';
+    document.getElementById('editModel').value = p ? (p.model || '') : '';
+    document.getElementById('editUpc').value = p ? (p.upc || '') : '';
+    document.getElementById('editMinStock').value = p ? (p.minStock ?? 3) : 3;
+    document.getElementById('editNotes').value = p ? (p.notes || '') : '';
+
+    // Populate category suggestions
+    const cats = [...new Set(state.products.map((x) => x.category))].sort();
+    document.getElementById('categoriesDatalist').innerHTML = cats.map((c) => `<option value="${esc(c)}"></option>`).join('');
+
+    // Render warehouse stock inputs
+    const whs = getActiveWarehouses();
+    document.getElementById('editorWarehouseStocks').innerHTML = whs.map((w) => {
+      const qty = p && p.stockByWarehouse ? (p.stockByWarehouse[w.id] || 0) : 0;
+      return `
+        <div class="form-group">
+          <label class="form-label">${esc(w.name)}</label>
+          <input type="number" min="0" class="form-control editor-wh-input" data-whid="${esc(w.id)}" value="${qty}" />
+        </div>
+      `;
+    }).join('');
+
+    state.editorPhotos = p && Array.isArray(p.images)
+      ? p.images.filter((img) => img && img !== 'images/placeholder.svg')
+      : [];
+    renderEditorPhotoSlots();
+
+    document.getElementById('productEditorModal').classList.remove('hidden');
+  };
+
+  window.closeProductEditor = function () {
+    document.getElementById('productEditorModal').classList.add('hidden');
+  };
+
+  function renderEditorPhotoSlots() {
+    const container = document.getElementById('editorPhotoSlots');
+    if (state.editorPhotos.length === 0) {
+      container.innerHTML = `<div style="grid-column:1/-1;font-size:0.82rem;color:var(--text-muted);padding:0.5rem 0;">Sin fotos aún. Sube una imagen desde tu dispositivo o agrega una URL.</div>`;
+      return;
+    }
+    container.innerHTML = state.editorPhotos.map((src, idx) => `
+      <div class="photo-slot-card">
+        <img src="${esc(src)}" alt="Foto ${idx + 1}" onerror="this.src='images/placeholder.svg'" />
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+          ${idx === 0
+            ? `<span style="font-size:0.68rem;font-weight:700;color:var(--accent-hover);">★ Portada</span>`
+            : `<button type="button" class="btn btn-outline btn-xs" onclick="setEditorPrimaryPhoto(${idx})" title="Hacer portada">★</button>`}
+          <button type="button" class="btn btn-danger btn-xs" onclick="removeEditorPhoto(${idx})" title="Quitar">✕</button>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  window.setEditorPrimaryPhoto = function (idx) {
+    if (idx <= 0 || idx >= state.editorPhotos.length) return;
+    const [picked] = state.editorPhotos.splice(idx, 1);
+    state.editorPhotos.unshift(picked);
+    renderEditorPhotoSlots();
+  };
+
+  window.removeEditorPhoto = function (idx) {
+    state.editorPhotos.splice(idx, 1);
+    renderEditorPhotoSlots();
+  };
+
+  window.handleEditorAddPhotoUrl = function () {
+    const url = prompt('Pega la URL de la imagen (https://... o images/archivo.webp):');
+    if (url && url.trim()) {
+      state.editorPhotos.push(url.trim());
+      renderEditorPhotoSlots();
+    }
+  };
+
+  window.handleEditorPhotoUpload = function (e) {
+    const files = Array.from(e.target.files || []);
+    files.forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        compressDataUrl(reader.result, 900, 0.78).then((compressed) => {
+          state.editorPhotos.push(compressed);
+          renderEditorPhotoSlots();
+        });
+      };
+      reader.readAsDataURL(file);
+    });
+    e.target.value = '';
+  };
+
+  function compressDataUrl(dataUrl, maxDim = 900, quality = 0.78) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        let w = img.width;
+        let h = img.height;
+        if (w > maxDim || h > maxDim) {
+          if (w > h) { h = Math.round((h * maxDim) / w); w = maxDim; }
+          else { w = Math.round((w * maxDim) / h); h = maxDim; }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/webp', quality));
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    });
+  }
+
+  window.handleSaveProductEditor = function (e) {
+    e.preventDefault();
+    const originalCode = document.getElementById('editOriginalCode').value.trim();
+    const code = document.getElementById('editCode').value.trim().toUpperCase();
+    if (!code) return;
+
+    const existing = findProduct(code);
+    if (!originalCode && existing) {
+      showToast(`Ya existe un producto con el código ${code}.`, 'error');
+      return;
+    }
+
+    const stockByWarehouse = {};
+    document.querySelectorAll('.editor-wh-input').forEach((inp) => {
+      stockByWarehouse[inp.dataset.whid] = Math.max(0, parseInt(inp.value, 10) || 0);
+    });
+
+    const images = state.editorPhotos.length > 0 ? [...state.editorPhotos] : ['images/placeholder.svg'];
+
+    const rawObj = {
+      id: originalCode && findProduct(originalCode) ? findProduct(originalCode).id : Date.now(),
+      code,
+      brand: document.getElementById('editBrand').value,
+      description: document.getElementById('editDescription').value.trim(),
+      category: document.getElementById('editCategory').value.trim(),
+      status: document.getElementById('editStatus').value,
+      pvp: parseFloat(document.getElementById('editPvp').value) || 0,
+      mayor: parseFloat(document.getElementById('editMayor').value) || 0,
+      color: document.getElementById('editColor').value.trim(),
+      colorFull: document.getElementById('editColor').value.trim(),
+      model: document.getElementById('editModel').value.trim(),
+      upc: document.getElementById('editUpc').value.trim(),
+      minStock: parseInt(document.getElementById('editMinStock').value, 10) || 3,
+      notes: document.getElementById('editNotes').value.trim(),
+      stockByWarehouse,
+      image: images[0],
+      images
+    };
+
+    const normalized = normalizeProduct(rawObj);
+
+    if (originalCode) {
+      const idx = state.products.findIndex((x) => x.code.toUpperCase() === originalCode.toUpperCase());
+      if (idx >= 0) state.products[idx] = normalized;
+      else state.products.unshift(normalized);
+      if (originalCode.toUpperCase() !== code && window.TempoSync && window.TempoSync.connected) {
+        window.TempoSync.deleteProduct(originalCode);
+      }
+    } else {
+      state.products.unshift(normalized);
+      recordMovement({
+        type: 'ENTRADA',
+        productCode: normalized.code,
+        productName: normalized.description,
+        warehouseTo: getActiveWarehouses()[0]?.id || '',
+        quantity: normalized.stock,
+        prevStock: 0,
+        newStock: normalized.stock,
+        note: 'Creación de producto'
+      });
+    }
+
+    persistProductChange(normalized);
+    closeProductEditor();
+    renderAdminInventory();
+    showToast(`Producto ${normalized.code} guardado correctamente`, 'success');
+  };
+
+  // ==========================================================================
+  // QUICK STOCK ADJUST MODAL
+  // ==========================================================================
+  window.openQuickAdjustModal = function (code) {
+    const p = findProduct(code);
+    if (!p) return;
+    document.getElementById('adjustProductCode').value = p.code;
+    document.getElementById('adjustProductHeader').innerHTML = `
+      <img src="${esc(p.image)}" class="table-thumb" alt="${esc(p.description)}" onerror="this.src='images/placeholder.svg'" />
+      <div>
+        <div style="font-weight:700;font-size:0.9rem;">${esc(p.description)}</div>
+        <div style="font-size:0.78rem;color:var(--text-secondary);">${esc(p.code)} · Stock total actual: <strong>${p.stock}</strong></div>
+      </div>
+    `;
+    const whSel = document.getElementById('adjustWarehouse');
+    whSel.innerHTML = getActiveWarehouses().map((w) => {
+      const q = (p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0;
+      return `<option value="${esc(w.id)}">${esc(w.name)} (actual: ${q})</option>`;
+    }).join('');
+    document.getElementById('adjustQty').value = 1;
+    document.getElementById('adjustNote').value = '';
+    document.getElementById('quickAdjustModal').classList.remove('hidden');
+  };
+
+  window.closeQuickAdjustModal = function () {
+    document.getElementById('quickAdjustModal').classList.add('hidden');
+  };
+
+  window.handleConfirmQuickAdjust = function (e) {
+    e.preventDefault();
+    const code = document.getElementById('adjustProductCode').value;
+    const whId = document.getElementById('adjustWarehouse').value;
+    const type = document.getElementById('adjustType').value;
+    const qty = Math.max(0, parseInt(document.getElementById('adjustQty').value, 10) || 0);
+    const note = document.getElementById('adjustNote').value.trim();
+
+    const p = findProduct(code);
+    if (!p) return;
+    const prev = (p.stockByWarehouse && p.stockByWarehouse[whId]) || 0;
+    let next = prev;
+    if (type === 'ENTRADA') next = prev + qty;
+    else if (type === 'SALIDA') next = Math.max(0, prev - qty);
+    else next = qty;
+
+    p.stockByWarehouse[whId] = next;
+    const total = computeTotalStock(p);
+    p.status = total > 0 ? 'DISPONIBLE' : 'AGOTADO';
+    persistProductChange(p);
+
+    recordMovement({
+      type,
+      productCode: p.code,
+      productName: p.description,
+      warehouseFrom: type === 'SALIDA' ? whId : '',
+      warehouseTo: type !== 'SALIDA' ? whId : '',
+      quantity: type === 'AJUSTE' ? Math.abs(next - prev) : qty,
+      prevStock: prev,
+      newStock: next,
+      note: note || `Movimiento ${type.toLowerCase()}`
+    });
+
+    closeQuickAdjustModal();
+    renderAdminInventory();
+    showToast(`Stock de ${p.code} actualizado en ${getWarehouseById(whId).shortName}: ${next} uds`, 'success');
+  };
+
+  // ==========================================================================
+  // TRANSFERS BETWEEN WAREHOUSES
+  // ==========================================================================
+  function renderTransfersTab() {
+    const whs = getActiveWarehouses();
+    const dl = document.getElementById('transferProductDatalist');
+    dl.innerHTML = state.products.map((p) => `<option value="${esc(p.code)} — ${esc(p.description)}"></option>`).join('');
+
+    const fromSel = document.getElementById('transferFromWh');
+    const toSel = document.getElementById('transferToWh');
+    const prevFrom = fromSel.value;
+    const prevTo = toSel.value;
+    fromSel.innerHTML = whs.map((w) => `<option value="${esc(w.id)}">${esc(w.name)}</option>`).join('');
+    toSel.innerHTML = whs.map((w) => `<option value="${esc(w.id)}">${esc(w.name)}</option>`).join('');
+    if (prevFrom && whs.some((w) => w.id === prevFrom)) fromSel.value = prevFrom;
+    if (prevTo && whs.some((w) => w.id === prevTo)) toSel.value = prevTo;
+    else if (whs.length > 1) toSel.value = whs[1].id;
+
+    // Warehouse Summary cards
+    const summaryEl = document.getElementById('transferWarehouseSummary');
+    summaryEl.innerHTML = whs.map((w) => {
+      const units = state.products.reduce((acc, p) => acc + ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0), 0);
+      const skus = state.products.filter((p) => ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0) > 0).length;
+      const costVal = state.products.reduce((acc, p) => acc + ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0) * p.mayor, 0);
+      const val = state.products.reduce((acc, p) => acc + ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0) * p.pvp, 0);
+      return `
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:0.9rem 1rem;border:1px solid var(--border);border-radius:var(--radius-sm);background:#f8fafc;">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span style="width:12px;height:12px;border-radius:50%;background:${esc(w.color || '#0d9488')};"></span>
+            <div>
+              <div style="font-weight:700;font-size:0.92rem;">${esc(w.name)}</div>
+              <div style="font-size:0.76rem;color:var(--text-secondary);">${skus} productos · <strong>${units} uds</strong></div>
+            </div>
+          </div>
+          <div style="text-align:right;">
+            <div class="tabular" style="font-size:0.8rem;color:var(--blue);font-weight:700;">Compra: ${formatMoney(costVal)}</div>
+            <div class="tabular" style="font-size:0.86rem;color:var(--accent-hover);font-weight:800;">Venta: ${formatMoney(val)}</div>
+          </div>
+        </div>
+      `;
+    }).join('');
+    updateTransferStockPreview();
+  }
+
+  function extractTransferProduct() {
+    const raw = (document.getElementById('transferProductSearch').value || '').trim();
+    if (!raw) return null;
+    const codePart = raw.split('—')[0].trim();
+    return findProduct(codePart) || state.products.find((p) => p.description.toLowerCase() === raw.toLowerCase()) || null;
+  }
+
+  window.updateTransferStockPreview = function () {
+    const preview = document.getElementById('transferStockPreview');
+    const p = extractTransferProduct();
+    if (!p) {
+      preview.textContent = '';
+      return;
+    }
+    const whs = getActiveWarehouses();
+    preview.innerHTML = 'Stock actual: ' + whs.map((w) => {
+      const q = (p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0;
+      return `<strong>${esc(w.shortName || w.name)}:</strong> ${q}`;
+    }).join(' · ');
+  };
+
+  window.handleSubmitTransfer = function (e) {
+    e.preventDefault();
+    const p = extractTransferProduct();
+    if (!p) {
+      showToast('Selecciona un producto válido de la lista.', 'error');
+      return;
+    }
+    const fromId = document.getElementById('transferFromWh').value;
+    const toId = document.getElementById('transferToWh').value;
+    const qty = Math.max(1, parseInt(document.getElementById('transferQty').value, 10) || 0);
+    const actor = (document.getElementById('transferActor').value || 'Admin').trim();
+    const note = (document.getElementById('transferNote').value || '').trim();
+
+    if (fromId === toId) {
+      showToast('El almacén de origen y destino deben ser diferentes.', 'warning');
+      return;
+    }
+    const avail = (p.stockByWarehouse && p.stockByWarehouse[fromId]) || 0;
+    if (avail < qty) {
+      showToast(`Stock insuficiente en ${getWarehouseById(fromId).name} (disponible: ${avail}).`, 'error');
+      return;
+    }
+
+    p.stockByWarehouse[fromId] = avail - qty;
+    p.stockByWarehouse[toId] = ((p.stockByWarehouse && p.stockByWarehouse[toId]) || 0) + qty;
+    persistProductChange(p);
+
+    recordMovement({
+      type: 'TRASLADO',
+      productCode: p.code,
+      productName: p.description,
+      warehouseFrom: fromId,
+      warehouseTo: toId,
+      quantity: qty,
+      prevStock: avail,
+      newStock: p.stockByWarehouse[fromId],
+      note: note || `Traslado ${getWarehouseById(fromId).shortName} → ${getWarehouseById(toId).shortName}`,
+      actor
+    });
+
+    document.getElementById('transferQty').value = 1;
+    document.getElementById('transferNote').value = '';
+    renderTransfersTab();
+    showToast(`Trasladadas ${qty} uds de ${p.code} hacia ${getWarehouseById(toId).shortName}`, 'success');
+  };
+
+  // ==========================================================================
+  // KARDEX / MOVEMENTS HISTORY
+  // ==========================================================================
+  window.renderKardexTable = function () {
+    const q = (document.getElementById('kardexSearchInput')?.value || '').trim().toLowerCase();
+    const typeF = document.getElementById('kardexTypeFilter')?.value || 'ALL';
+
+    const list = state.movements.filter((m) => {
+      if (typeF !== 'ALL' && m.type !== typeF) return false;
+      if (q) {
+        const hay = `${m.productCode} ${m.productName} ${m.note} ${m.actor} ${m.type}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    }).slice(0, 200);
+
+    const tbody = document.getElementById('kardexTableBody');
+    if (list.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:2rem;color:var(--text-muted);">Aún no hay movimientos registrados. Cada entrada, salida o traslado aparecerá aquí.</td></tr>`;
+      return;
+    }
+
+    const typeBadge = (t) => {
+      if (t === 'ENTRADA') return `<span class="status-badge disponible">➕ Entrada</span>`;
+      if (t === 'SALIDA') return `<span class="status-badge agotado">➖ Salida</span>`;
+      if (t === 'TRASLADO') return `<span class="status-badge pedido">🔄 Traslado</span>`;
+      return `<span class="status-badge bajo">🎯 Ajuste</span>`;
+    };
+
+    tbody.innerHTML = list.map((m) => {
+      let whLabel = '-';
+      if (m.type === 'TRASLADO') {
+        whLabel = `${esc(getWarehouseById(m.warehouseFrom).shortName)} → ${esc(getWarehouseById(m.warehouseTo).shortName)}`;
+      } else if (m.warehouseTo) {
+        whLabel = esc(getWarehouseById(m.warehouseTo).shortName);
+      } else if (m.warehouseFrom) {
+        whLabel = esc(getWarehouseById(m.warehouseFrom).shortName);
+      }
+
+      return `
+        <tr>
+          <td class="tabular" style="white-space:nowrap;font-size:0.78rem;color:var(--text-secondary);">${esc(formatDate(m.createdAt))}</td>
+          <td>${typeBadge(m.type)}</td>
+          <td>
+            <div style="font-weight:700;">${esc(m.productName || m.productCode)}</div>
+            <div style="font-size:0.73rem;color:var(--text-muted);">${esc(m.productCode)}</div>
+          </td>
+          <td style="font-weight:600;">${whLabel}</td>
+          <td class="tabular" style="font-weight:800;">${m.quantity}</td>
+          <td class="tabular" style="font-size:0.8rem;">${m.prevStock} → <strong>${m.newStock}</strong></td>
+          <td>
+            <div style="font-size:0.8rem;">${esc(m.note || '-')}</div>
+            <div style="font-size:0.72rem;color:var(--text-muted);">${esc(m.actor || 'Admin')}</div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+  };
+
+  window.exportKardexCsv = function () {
+    const headers = ['Fecha', 'Tipo', 'SKU', 'Producto', 'Origen', 'Destino', 'Cantidad', 'Stock Anterior', 'Stock Nuevo', 'Responsable', 'Nota'];
+    const rows = state.movements.map((m) => [
+      m.createdAt, m.type, m.productCode, m.productName,
+      m.warehouseFrom ? getWarehouseById(m.warehouseFrom).name : '',
+      m.warehouseTo ? getWarehouseById(m.warehouseTo).name : '',
+      m.quantity, m.prevStock, m.newStock, m.actor, m.note
+    ]);
+    const csv = [headers, ...rows].map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+    downloadTextFile('\uFEFF' + csv, `tempo-kardex-${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv;charset=utf-8');
+    showToast('Kardex exportado a CSV', 'success');
+  };
+
+  // ==========================================================================
+  // SETTINGS & WAREHOUSE MANAGEMENT
+  // ==========================================================================
+  function renderSettingsTab() {
+    document.getElementById('settingStoreName').value = state.settings.storeName || 'Tempo Inventario';
+    document.getElementById('settingStoreTagline').value = state.settings.storeTagline || '';
+    document.getElementById('settingWhatsapp').value = state.settings.whatsappPhone || '';
+    document.getElementById('settingAdminPin').value = state.settings.adminPin || 'tempo2026';
+    document.getElementById('settingSellerCost').checked = Boolean(state.settings.sellerCanSeeCost);
+    document.getElementById('settingClientOutOfStock').checked = Boolean(state.settings.clientShowOutOfStock);
+    document.getElementById('settingClientStockQty').checked = Boolean(state.settings.clientShowStockQty);
+
+    const listEl = document.getElementById('warehousesSettingsList');
+    const whs = state.settings.warehouses || [];
+    listEl.innerHTML = whs.map((w, idx) => `
+      <div style="display:flex;align-items:center;gap:0.5rem;padding:0.65rem;border:1px solid var(--border);border-radius:var(--radius-sm);background:#f8fafc;">
+        <input type="color" value="${esc(w.color || '#0d9488')}" onchange="updateWarehouseProp(${idx}, 'color', this.value)" style="width:32px;height:32px;border:none;background:none;cursor:pointer;" />
+        <input type="text" class="form-control" value="${esc(w.name)}" onchange="updateWarehouseProp(${idx}, 'name', this.value)" style="flex:1;padding:0.38rem 0.6rem;font-size:0.84rem;" />
+        <input type="text" class="form-control" value="${esc(w.shortName || w.name)}" onchange="updateWarehouseProp(${idx}, 'shortName', this.value)" placeholder="Corto" style="width:110px;padding:0.38rem 0.6rem;font-size:0.82rem;" />
+        ${whs.length > 1
+          ? `<button type="button" class="btn btn-danger btn-xs" onclick="removeWarehouse(${idx})" title="Desactivar / quitar">✕</button>`
+          : ''}
+      </div>
+    `).join('');
+  }
+
+  window.handleSaveSettings = function (e) {
+    e.preventDefault();
+    state.settings.storeName = document.getElementById('settingStoreName').value.trim() || 'Tempo Inventario';
+    state.settings.storeTagline = document.getElementById('settingStoreTagline').value.trim();
+    state.settings.whatsappPhone = document.getElementById('settingWhatsapp').value.replace(/\D/g, '');
+    state.settings.adminPin = document.getElementById('settingAdminPin').value.trim() || 'tempo2026';
+    state.settings.sellerCanSeeCost = document.getElementById('settingSellerCost').checked;
+    state.settings.clientShowOutOfStock = document.getElementById('settingClientOutOfStock').checked;
+    state.settings.clientShowStockQty = document.getElementById('settingClientStockQty').checked;
+
+    saveSettingsLocal();
+    applyBranding();
+    if (window.TempoSync && window.TempoSync.connected) {
+      window.TempoSync.saveSettings(state.settings);
+    }
+    showToast('Configuración guardada correctamente', 'success');
+  };
+
+  window.updateWarehouseProp = function (idx, prop, val) {
+    if (!state.settings.warehouses[idx]) return;
+    state.settings.warehouses[idx][prop] = val.trim ? val.trim() : val;
+    saveSettingsLocal();
+    if (window.TempoSync && window.TempoSync.connected) {
+      window.TempoSync.saveSettings(state.settings);
+    }
+    showToast('Almacén actualizado', 'success');
+  };
+
+  window.handleAddWarehouse = function (e) {
+    e.preventDefault();
+    const nameInput = document.getElementById('newWarehouseName');
+    const colorInput = document.getElementById('newWarehouseColor');
+    const name = nameInput.value.trim();
+    if (!name) return;
+    const id = 'wh_' + name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') + '_' + Date.now().toString().slice(-3);
+    state.settings.warehouses.push({
+      id,
+      name,
+      shortName: name.split(' ').slice(-1)[0] || name,
+      color: colorInput.value || '#0ea5e9',
+      active: true
+    });
+    state.products.forEach((p) => {
+      if (!p.stockByWarehouse) p.stockByWarehouse = {};
+      p.stockByWarehouse[id] = 0;
+    });
+    nameInput.value = '';
+    saveSettingsLocal();
+    saveProductsLocal();
+    if (window.TempoSync && window.TempoSync.connected) {
+      window.TempoSync.saveSettings(state.settings);
+    }
+    renderSettingsTab();
+    showToast(`Almacén "${name}" agregado`, 'success');
+  };
+
+  window.removeWarehouse = function (idx) {
+    const wh = state.settings.warehouses[idx];
+    if (!wh || state.settings.warehouses.length <= 1) return;
+    if (!confirm(`¿Quitar el almacén "${wh.name}"?`)) return;
+    state.settings.warehouses.splice(idx, 1);
+    state.products.forEach((p) => {
+      p.stock = computeTotalStock(p);
+    });
+    saveSettingsLocal();
+    saveProductsLocal();
+    if (window.TempoSync && window.TempoSync.connected) {
+      window.TempoSync.saveSettings(state.settings);
+    }
+    renderSettingsTab();
+    showToast(`Almacén "${wh.name}" eliminado`, 'warning');
+  };
+
+  window.resetCatalogToInitial = function () {
+    if (!confirm('¿Restaurar los 374 productos originales de appjdpcubitt.vercel.app? Esto reemplazará los cambios locales en el catálogo.')) return;
+    state.products = (window.TEMPO_INITIAL_PRODUCTS || []).map(normalizeProduct);
+    saveProductsLocal();
+    renderAdminInventory();
+    showToast(`Catálogo base restaurado (${state.products.length} productos)`, 'success');
+  };
+
+  // ==========================================================================
+  // CLOUD SYNC TAB (SUPABASE)
+  // ==========================================================================
+  function renderCloudTab() {
+    const creds = window.TempoSync.getCredentials();
+    document.getElementById('supabaseUrlInput').value = creds.url || '';
+    document.getElementById('supabaseKeyInput').value = creds.anonKey || '';
+    document.getElementById('supabaseSqlTextarea').value = CFG.SUPABASE_SQL_SCHEMA;
+    updateSyncStatusUI();
+  }
+
+  window.handleSaveSupabaseConfig = async function (e) {
+    e.preventDefault();
+    const url = document.getElementById('supabaseUrlInput').value.trim();
+    const key = document.getElementById('supabaseKeyInput').value.trim();
+    if (!url || !key) {
+      showToast('Completa Project URL y Anon Key.', 'warning');
+      return;
+    }
+    window.TempoSync.saveCredentials(url, key);
+    updateSyncStatusUI();
+    const test = await window.TempoSync.testConnection();
+    showToast(test.message, test.ok ? 'success' : 'warning');
+    updateSyncStatusUI();
+  };
+
+  window.handleTestSupabase = async function () {
+    const res = await window.TempoSync.testConnection();
+    showToast(res.message, res.ok ? 'success' : 'error');
+    updateSyncStatusUI();
+  };
+
+  window.handleDisconnectSupabase = function () {
+    window.TempoSync.saveCredentials('', '');
+    document.getElementById('supabaseUrlInput').value = '';
+    document.getElementById('supabaseKeyInput').value = '';
+    updateSyncStatusUI();
+    showToast('Desconectado de Supabase (Modo Local activo)', 'info');
+  };
+
+  window.handlePushAllToCloud = async function () {
+    if (!window.TempoSync.connected) {
+      showToast('Conecta primero tus credenciales de Supabase.', 'warning');
+      return;
+    }
+    const prog = document.getElementById('cloudSyncProgress');
+    prog.textContent = `Subiendo ${state.products.length} productos a Supabase...`;
+    await window.TempoSync.saveSettings(state.settings);
+    const res = await window.TempoSync.pushAllProducts(state.products, (done, total) => {
+      prog.textContent = `Subiendo catálogo: ${done} / ${total} productos...`;
+    });
+    if (res.ok) {
+      prog.textContent = `✅ ¡Listo! ${res.uploaded} productos sincronizados en Supabase (${formatDate(new Date().toISOString())}).`;
+      showToast(`${res.uploaded} productos subidos a la nube`, 'success');
+    } else {
+      prog.textContent = `❌ Error: ${res.error}`;
+      showToast(`Error subiendo a la nube: ${res.error}`, 'error');
+    }
+  };
+
+  window.handlePullFromCloud = async function () {
+    if (!window.TempoSync.connected) {
+      showToast('Conecta primero tus credenciales de Supabase.', 'warning');
+      return;
+    }
+    const prog = document.getElementById('cloudSyncProgress');
+    prog.textContent = 'Descargando inventario desde Supabase...';
+    const res = await window.TempoSync.pullAll();
+    if (res.ok) {
+      if (res.settings) {
+        state.settings = { ...CFG.DEFAULT_SETTINGS, ...res.settings };
+        saveSettingsLocal();
+        applyBranding();
+      }
+      if (res.products && res.products.length > 0) {
+        state.products = res.products.map(normalizeProduct);
+        saveProductsLocal();
+      }
+      if (res.movements) {
+        state.movements = res.movements;
+        saveMovementsLocal();
+      }
+      prog.textContent = `✅ Descargados ${res.products.length} productos desde la nube.`;
+      showToast(`Sincronizado: ${res.products.length} productos`, 'success');
+    } else {
+      prog.textContent = `❌ Error: ${res.error}`;
+      showToast(`Error descargando: ${res.error}`, 'error');
+    }
+  };
+
+  window.copySupabaseSql = function () {
+    copyToClipboard(CFG.SUPABASE_SQL_SCHEMA, 'SQL de instalación copiado al portapapeles');
+  };
+
+  window.downloadProductionConfigJs = function () {
+    const creds = window.TempoSync.getCredentials();
+    if (!creds.url || !creds.anonKey) {
+      showToast('Primero guarda tu Supabase URL y Anon Key.', 'warning');
+      return;
+    }
+    const content = window.TempoSync.generateDeployConfigJs(state.settings);
+    downloadTextFile(content, 'config.js', 'application/javascript;charset=utf-8');
+    showToast('Archivo js/config.js descargado. Reemplázalo antes de subir a Vercel.', 'success');
+  };
+
+  // ==========================================================================
+  // EXCEL / CSV / JSON EXPORT & IMPORT
+  // ==========================================================================
+  window.exportInventoryExcel = function () {
+    const whs = getActiveWarehouses();
+    const rows = state.products.map((p) => {
+      const base = {
+        SKU: p.code,
+        Marca: p.brand,
+        Descripcion: p.description,
+        Categoria: p.category,
+        Color: p.colorFull || p.color || '',
+        Modelo: p.model || '',
+        UPC: p.upc || '',
+        Estado: p.status,
+        Costo_Mayor: p.mayor,
+        PVP: p.pvp
+      };
+      whs.forEach((w) => {
+        base[`Stock_${w.shortName || w.name}`] = (p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0;
+      });
+      base.Stock_Total = p.stock;
+      base.Valor_Compra = Math.round(p.stock * p.mayor * 100) / 100;
+      base.Valor_Venta_PVP = Math.round(p.stock * p.pvp * 100) / 100;
+      base.Ganancia_Proyectada = Math.round(p.stock * (p.pvp - p.mayor) * 100) / 100;
+      base.Imagen = p.image;
+      return base;
+    });
+
+    if (window.XLSX) {
+      const ws = window.XLSX.utils.json_to_sheet(rows);
+      const wb = window.XLSX.utils.book_new();
+      window.XLSX.utils.book_append_sheet(wb, ws, 'Inventario_Tempo');
+      window.XLSX.writeFile(wb, `tempo-inventario-${new Date().toISOString().slice(0, 10)}.xlsx`);
+      showToast('Inventario exportado a Excel (.xlsx)', 'success');
+    } else {
+      const headers = Object.keys(rows[0] || {});
+      const csv = [headers, ...rows.map((r) => headers.map((h) => r[h]))]
+        .map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+      downloadTextFile('\uFEFF' + csv, `tempo-inventario-${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv;charset=utf-8');
+      showToast('Inventario exportado a CSV', 'success');
+    }
+  };
+
+  window.handleImportExcel = function (e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!window.XLSX) {
+      showToast('Librería Excel no disponible sin conexión.', 'error');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      try {
+        const wb = window.XLSX.read(ev.target.result, { type: 'array' });
+        const sheet = wb.Sheets[wb.SheetNames[0]];
+        const rows = window.XLSX.utils.sheet_to_json(sheet);
+        const whs = getActiveWarehouses();
+        let updated = 0;
+        let created = 0;
+
+        rows.forEach((r) => {
+          const code = String(r.SKU || r.sku || r.code || r.Codigo || '').trim().toUpperCase();
+          if (!code) return;
+          const existing = findProduct(code);
+          const stockMap = existing ? { ...existing.stockByWarehouse } : {};
+          whs.forEach((w) => {
+            const key1 = `Stock_${w.shortName || w.name}`;
+            const key2 = w.name;
+            if (r[key1] !== undefined) stockMap[w.id] = Math.max(0, parseInt(r[key1], 10) || 0);
+            else if (r[key2] !== undefined) stockMap[w.id] = Math.max(0, parseInt(r[key2], 10) || 0);
+          });
+
+          if (existing) {
+            if (r.PVP !== undefined) existing.pvp = Number(r.PVP) || existing.pvp;
+            if (r.Costo_Mayor !== undefined) existing.mayor = Number(r.Costo_Mayor) || existing.mayor;
+            if (r.Estado) existing.status = String(r.Estado).toUpperCase();
+            if (r.Descripcion) existing.description = String(r.Descripcion).trim();
+            existing.stockByWarehouse = stockMap;
+            existing.stock = computeTotalStock(existing);
+            updated++;
+          } else {
+            const np = normalizeProduct({
+              code,
+              brand: r.Marca || 'CUBITT',
+              description: r.Descripcion || code,
+              category: r.Categoria || 'GENERAL',
+              color: r.Color || '',
+              model: r.Modelo || '',
+              upc: r.UPC || '',
+              status: r.Estado || 'DISPONIBLE',
+              mayor: Number(r.Costo_Mayor || 0),
+              pvp: Number(r.PVP || 0),
+              stockByWarehouse: stockMap,
+              image: r.Imagen || 'images/placeholder.svg'
+            });
+            state.products.unshift(np);
+            created++;
+          }
+        });
+
+        saveProductsLocal();
+        renderAdminInventory();
+        showToast(`Importación lista: ${updated} actualizados, ${created} creados.`, 'success');
+      } catch (err) {
+        console.error(err);
+        showToast('No se pudo leer el archivo Excel/CSV.', 'error');
+      }
+    };
+    reader.readAsArrayBuffer(file);
+    e.target.value = '';
+  };
+
+  window.exportJsonBackup = function () {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      app: 'Tempo Inventario',
+      settings: state.settings,
+      products: state.products,
+      movements: state.movements
+    };
+    downloadTextFile(JSON.stringify(payload, null, 2), `tempo-backup-${new Date().toISOString().slice(0, 10)}.json`, 'application/json');
+    showToast('Respaldo JSON descargado', 'success');
+  };
+
+  window.handleImportJson = function (e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const data = JSON.parse(reader.result);
+        if (Array.isArray(data.products)) {
+          state.products = data.products.map(normalizeProduct);
+          saveProductsLocal();
+        }
+        if (data.settings) {
+          state.settings = { ...CFG.DEFAULT_SETTINGS, ...data.settings };
+          saveSettingsLocal();
+          applyBranding();
+        }
+        if (Array.isArray(data.movements)) {
+          state.movements = data.movements;
+          saveMovementsLocal();
+        }
+        renderAdminInventory();
+        showToast(`Respaldo restaurado (${state.products.length} productos)`, 'success');
+      } catch {
+        showToast('Archivo JSON inválido.', 'error');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  function downloadTextFile(content, filename, mime) {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // ==========================================================================
+  // PAGINATION COMPONENT
+  // ==========================================================================
+  function renderPagination(containerId, current, total, onPage) {
+    const el = document.getElementById(containerId);
+    if (!el) return;
+    if (total <= 1) {
+      el.innerHTML = '';
+      return;
+    }
+
+    const pages = [];
+    for (let i = 1; i <= total; i++) {
+      if (i === 1 || i === total || Math.abs(i - current) <= 1) {
+        pages.push(i);
+      } else if (pages[pages.length - 1] !== '...') {
+        pages.push('...');
+      }
+    }
+
+    el.innerHTML = '';
+    const prevBtn = document.createElement('button');
+    prevBtn.type = 'button';
+    prevBtn.className = 'btn btn-outline btn-sm';
+    prevBtn.textContent = '← Anterior';
+    prevBtn.disabled = current <= 1;
+    prevBtn.onclick = () => onPage(current - 1);
+    el.appendChild(prevBtn);
+
+    pages.forEach((p) => {
+      if (p === '...') {
+        const sp = document.createElement('span');
+        sp.textContent = '…';
+        sp.style.padding = '0 6px';
+        sp.style.color = 'var(--text-muted)';
+        el.appendChild(sp);
+      } else {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `btn btn-sm ${p === current ? 'btn-primary' : 'btn-outline'}`;
+        b.textContent = p;
+        b.onclick = () => onPage(p);
+        el.appendChild(b);
+      }
+    });
+
+    const nextBtn = document.createElement('button');
+    nextBtn.type = 'button';
+    nextBtn.className = 'btn btn-outline btn-sm';
+    nextBtn.textContent = 'Siguiente →';
+    nextBtn.disabled = current >= total;
+    nextBtn.onclick = () => onPage(current + 1);
+    el.appendChild(nextBtn);
+  }
+
+  // ==========================================================================
+  // BOOTSTRAP
+  // ==========================================================================
+  document.addEventListener('DOMContentLoaded', () => {
+    loadLocalData();
+    parseUrlParams();
+    applyBranding();
+    updateCartBadge();
+    setMode(state.mode);
+    initCloudSync();
+
+    // Close modals on Escape key
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeProductDetailModal();
+        closeProductEditor();
+        closeQuickAdjustModal();
+        closeShareModal();
+        closeCartDrawer();
+      }
+    });
+  });
+})();
