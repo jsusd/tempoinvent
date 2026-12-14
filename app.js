@@ -232,6 +232,75 @@
     return compactQ.length > 0 && compactCode.includes(compactQ);
   }
 
+  // ==========================================================================
+  // CLASIFICACIÓN Y ORDENAMIENTO NATURAL POR TIPO / FAMILIA / CÓDIGO SKU
+  // ==========================================================================
+  const BRAND_SORT_ORDER = { CUBITT: 1, MOMENTOP: 2 };
+  const CATEGORY_SORT_ORDER = [
+    'RELOJ INTELIGENTE C/ CONEXIÓN BLUETOOTH',
+    'AUDÍFONO INALAMBRICO',
+    'BOCINA C/ CONEXIÓN BLUETOOTH',
+    'TERMO PARA AGUA',
+    'TERMO PARA CAFÉ',
+    'BOLSOS CUBITT',
+    'TOTE BAG',
+    'SPORTBELT',
+    'GORRA',
+    'BÁSCULA DIGITAL CORPORAL',
+    'BÁSCULA DIGITAL COCINA',
+    'BANDA DE RESISTENCIA',
+    'CORREA CUBITT DE SILICON P/RELOJ',
+    'CARGADOR PARA RELOJ',
+    'PROTECTOR DE PANTALLA P/RELOJ',
+    'TERMO PARA AGUA - WATER BOTTLE MOMENTOP',
+    'TERMO PARA AGUA - TUMBLER MOMENTOP',
+    'CAVAS Y COOLERS MOMENTOP',
+    'BOLSOS CUBITT - SOFT COOLER MOMENTOP'
+  ];
+
+  function getCategoryRank(cat) {
+    const norm = normalizeSearchText(cat).trim();
+    const idx = CATEGORY_SORT_ORDER.findIndex((c) => normalizeSearchText(c) === norm);
+    return idx >= 0 ? idx : 999;
+  }
+
+  function getSkuFamilyKey(p) {
+    const code = String(p.code || '').trim().toUpperCase();
+    // Para Momentop agrupamos primero por modelo (40 OZ, 32 OZ, 22 OZ, 20 OZ, 12 OZ...) y luego por código
+    if (p.brand === 'MOMENTOP' && p.model) {
+      return normalizeSearchText(p.model);
+    }
+    // Para Cubitt extraemos la familia del código (ej: CTHB, CTBJ, CT-MUG, CT-TUMB, CTBPK, CTBLT, CTDUF, CTHR, CT-AURA)
+    const clean = code.replace(/^CT-?/, 'CT');
+    const prefix = clean.replace(/[0-9].*$/, '').replace(/-+$/, '');
+    return prefix || code;
+  }
+
+  function compareProductsByTypeAndCode(a, b) {
+    // 1) Marca (Cubitt primero, luego Momentop, luego otras)
+    const brandA = BRAND_SORT_ORDER[a.brand] || 99;
+    const brandB = BRAND_SORT_ORDER[b.brand] || 99;
+    if (brandA !== brandB) return brandA - brandB;
+
+    // 2) Categoría / Tipo de producto
+    const catRankA = getCategoryRank(a.category);
+    const catRankB = getCategoryRank(b.category);
+    if (catRankA !== catRankB) return catRankA - catRankB;
+    const catCmp = String(a.category || '').localeCompare(String(b.category || ''), 'es', { sensitivity: 'base' });
+    if (catCmp !== 0) return catCmp;
+
+    // 3) Sub-familia por prefijo de código o modelo (ej. todos los Hydro CTHB juntos, todos los Backpack CTBPK juntos)
+    const famCmp = getSkuFamilyKey(a).localeCompare(getSkuFamilyKey(b), 'es', { numeric: true, sensitivity: 'base' });
+    if (famCmp !== 0) return famCmp;
+
+    // 4) Código SKU en orden natural numérico (CTBPK-1, CTBPK-2 ... CTBPK-9, CTBPK-9E)
+    return String(a.code || '').localeCompare(String(b.code || ''), 'es', { numeric: true, sensitivity: 'base' });
+  }
+
+  function sortProductsInPlace() {
+    state.products.sort(compareProductsByTypeAndCode);
+  }
+
   function mergeOfficialCatalogUpdates() {
     if (!Array.isArray(window.TEMPO_INITIAL_PRODUCTS)) return false;
     const officialByCode = new Map(
@@ -287,9 +356,13 @@
 
     if (state.products.length === 0 && Array.isArray(window.TEMPO_INITIAL_PRODUCTS)) {
       state.products = window.TEMPO_INITIAL_PRODUCTS.map(normalizeProduct);
+      sortProductsInPlace();
       saveProductsLocal();
     } else if (mergeOfficialCatalogUpdates()) {
+      sortProductsInPlace();
       saveProductsLocal();
+    } else {
+      sortProductsInPlace();
     }
 
     try {
@@ -369,29 +442,56 @@
   // ==========================================================================
   // SUPABASE REAL-TIME INTEGRATION
   // ==========================================================================
+  async function pullFreshFromCloud(showFeedback = false) {
+    if (!window.TempoSync || !window.TempoSync.connected || window.TempoSync.syncing) return false;
+    const res = await window.TempoSync.pullAll();
+    if (res.ok) {
+      if (res.settings && typeof res.settings === 'object') {
+        state.settings = { ...CFG.DEFAULT_SETTINGS, ...res.settings };
+        saveSettingsLocal();
+      }
+      if (Array.isArray(res.products) && res.products.length > 0) {
+        state.products = res.products.map(normalizeProduct);
+        mergeOfficialCatalogUpdates();
+        sortProductsInPlace();
+        saveProductsLocal();
+      }
+      if (Array.isArray(res.movements)) {
+        state.movements = res.movements;
+        saveMovementsLocal();
+      }
+      applyBranding();
+      renderCurrentView();
+      updateSyncStatusUI();
+      if (showFeedback) {
+        showToast(`🔄 Inventario actualizado en vivo (${state.products.length} SKUs)`, 'success');
+      }
+      return true;
+    }
+    return false;
+  }
+
   async function initCloudSync() {
     if (!window.TempoSync) return;
     const ok = window.TempoSync.init(handleRemoteSupabaseEvent);
     updateSyncStatusUI();
     if (ok) {
-      const res = await window.TempoSync.pullAll();
-      if (res.ok) {
-        if (res.settings && typeof res.settings === 'object') {
-          state.settings = { ...CFG.DEFAULT_SETTINGS, ...res.settings };
-          saveSettingsLocal();
-        }
-        if (Array.isArray(res.products) && res.products.length > 0) {
-          state.products = res.products.map(normalizeProduct);
-          mergeOfficialCatalogUpdates();
-          saveProductsLocal();
-        }
-        if (Array.isArray(res.movements)) {
-          state.movements = res.movements;
-          saveMovementsLocal();
-        }
-        applyBranding();
-        renderCurrentView();
-        updateSyncStatusUI();
+      await pullFreshFromCloud(false);
+
+      // En teléfonos (iOS/Android) los WebSockets se pausan en segundo plano:
+      // refrescar automáticamente al volver a la pestaña y cada 30 s.
+      if (!window._tempoCloudListenersBound) {
+        window._tempoCloudListenersBound = true;
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden && window.TempoSync && window.TempoSync.connected) {
+            pullFreshFromCloud(false);
+          }
+        });
+        setInterval(() => {
+          if (!document.hidden && window.TempoSync && window.TempoSync.connected) {
+            pullFreshFromCloud(false);
+          }
+        }, 30000);
       }
     }
   }
@@ -409,8 +509,9 @@
         const updated = normalizeProduct(window.TempoSync.fromDbProduct(payload.new));
         const idx = state.products.findIndex((p) => p.code.toUpperCase() === updated.code.toUpperCase());
         if (idx >= 0) state.products[idx] = updated;
-        else state.products.unshift(updated);
+        else state.products.push(updated);
       }
+      sortProductsInPlace();
       saveProductsLocal();
       renderCurrentView();
     } else if (table === 'movements' && payload && payload.new) {
@@ -524,6 +625,10 @@
   };
 
   window.handleSyncPillClick = function () {
+    if (window.TempoSync && window.TempoSync.connected && state.mode !== 'admin') {
+      pullFreshFromCloud(true);
+      return;
+    }
     setMode('admin');
     if (state.adminUnlocked) {
       switchAdminTab('cloud');
@@ -583,14 +688,8 @@
         list.sort((a, b) => a.description.localeCompare(b.description));
         break;
       default:
-        // Featured: available first, then stock > 0, then brand/id
-        list.sort((a, b) => {
-          const avDiff = (isProductAvailable(b) ? 1 : 0) - (isProductAvailable(a) ? 1 : 0);
-          if (avDiff !== 0) return avDiff;
-          const stDiff = (b.stock > 0 ? 1 : 0) - (a.stock > 0 ? 1 : 0);
-          if (stDiff !== 0) return stDiff;
-          return (a.id || 0) - (b.id || 0);
-        });
+        // Orden oficial por tipo de producto, sub-familia y código SKU (ej: Hydro con Hydro, Bolsos con Bolsos)
+        list.sort(compareProductsByTypeAndCode);
     }
     return list;
   }
@@ -1424,7 +1523,7 @@
       if (statusF === 'AGOTADO' && isProductAvailable(p)) return false;
       if (q && !matchesProductQuery(p, q)) return false;
       return true;
-    });
+    }).sort(compareProductsByTypeAndCode);
 
     const totalPages = Math.max(1, Math.ceil(filtered.length / state.adminPerPage));
     if (state.adminPage > totalPages) state.adminPage = totalPages;
@@ -1786,12 +1885,12 @@
     if (originalCode) {
       const idx = state.products.findIndex((x) => x.code.toUpperCase() === originalCode.toUpperCase());
       if (idx >= 0) state.products[idx] = normalized;
-      else state.products.unshift(normalized);
+      else state.products.push(normalized);
       if (originalCode.toUpperCase() !== code && window.TempoSync && window.TempoSync.connected) {
         window.TempoSync.deleteProduct(originalCode);
       }
     } else {
-      state.products.unshift(normalized);
+      state.products.push(normalized);
       recordMovement({
         type: 'ENTRADA',
         productCode: normalized.code,
@@ -1804,6 +1903,7 @@
       });
     }
 
+    sortProductsInPlace();
     persistProductChange(normalized);
     closeProductEditor();
     renderAdminInventory();
@@ -2243,6 +2343,7 @@
       if (res.products && res.products.length > 0) {
         state.products = res.products.map(normalizeProduct);
         mergeOfficialCatalogUpdates();
+        sortProductsInPlace();
         saveProductsLocal();
       }
       if (res.movements) {
@@ -2368,11 +2469,12 @@
               stockByWarehouse: stockMap,
               image: r.Imagen || 'images/placeholder.svg'
             });
-            state.products.unshift(np);
+            state.products.push(np);
             created++;
           }
         });
 
+        sortProductsInPlace();
         saveProductsLocal();
         renderAdminInventory();
         if (window.TempoSync && window.TempoSync.connected) {
@@ -2415,6 +2517,7 @@
         if (Array.isArray(data.products)) {
           state.products = data.products.map(normalizeProduct);
           mergeOfficialCatalogUpdates();
+          sortProductsInPlace();
           saveProductsLocal();
         }
         if (data.settings) {

@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="icon" type="image/svg+xml" href="images/tempo-icon.svg" />
-  <link rel="stylesheet" href="styles.css?v=20261214" />
+  <link rel="stylesheet" href="styles.css?v=20261214c" />
   <!-- Supabase JS v2 (Sincronización en vivo) -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <!-- SheetJS (Exportación e importación Excel / CSV) -->
@@ -103,7 +103,7 @@
           </button>
           <span class="brand-divider" aria-hidden="true"></span>
           <button type="button" class="brand-logo-btn" data-brand-strip="CUBITT" onclick="setBrandFilter('CUBITT')" title="Filtrar productos Cubitt">
-            <img src="images/cubitt-logo.png" alt="Cubitt" />
+            <img src="images/cubitt-logo.png?v=2" alt="Cubitt" />
           </button>
           <span class="brand-divider" aria-hidden="true"></span>
           <button type="button" class="brand-logo-btn" data-brand-strip="MOMENTOP" onclick="setBrandFilter('MOMENTOP')" title="Filtrar productos Momentop">
@@ -130,7 +130,7 @@
           </div>
 
           <select id="catalogSortSelect" class="select-control" onchange="setSortFilter(this.value)" aria-label="Ordenar productos">
-            <option value="featured">Orden: Destacados</option>
+            <option value="featured">Orden: Por tipo y código</option>
             <option value="price_asc">Precio: Menor a Mayor</option>
             <option value="price_desc">Precio: Mayor a Menor</option>
             <option value="stock_desc">Mayor Stock</option>
@@ -533,7 +533,7 @@
       </div>
       <div class="footer-brands-group">
         <span style="font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-muted); font-weight: 700;">Marcas:</span>
-        <img src="images/cubitt-logo.png" alt="Cubitt" class="footer-brand-dark-img" style="cursor: pointer;" onclick="setMode('clientes'); setBrandFilter('CUBITT');" title="Ver Cubitt" />
+        <img src="images/cubitt-logo-dark.png" alt="Cubitt" class="footer-brand-dark-img" style="cursor: pointer;" onclick="setMode('clientes'); setBrandFilter('CUBITT');" title="Ver Cubitt" />
         <span class="footer-brand-sep" aria-hidden="true"></span>
         <img src="images/momentop-logo.svg" alt="Momentop" style="height: 18px; width: auto; opacity: 0.85; cursor: pointer;" onclick="setMode('clientes'); setBrandFilter('MOMENTOP');" title="Ver Momentop" />
       </div>
@@ -790,9 +790,9 @@
   <div class="toast-stack" id="toastStack"></div>
 
   <!-- Scripts -->
-  <script src="js/config.js?v=20261214"></script>
-  <script src="data/products.js?v=20261214"></script>
-  <script src="js/supabase-sync.js?v=20261214"></script>
-  <script src="js/app.js?v=20261214"></script>
+  <script src="js/config.js?v=20261214c"></script>
+  <script src="data/products.js?v=20261214c"></script>
+  <script src="js/supabase-sync.js?v=20261214c"></script>
+  <script src="js/app.js?v=20261214c"></script>
 </body>
 </html>

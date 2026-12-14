@@ -442,8 +442,7 @@ img {
   height: 20px;
   width: auto;
   object-fit: contain;
-  filter: brightness(0) saturate(100%) invert(12%) sepia(25%) saturate(1850%) hue-rotate(192deg) brightness(95%) contrast(94%);
-  opacity: 0.85;
+  opacity: 0.92;
 }
 
 .footer-brand-sep {
