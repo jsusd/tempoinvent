@@ -1,0 +1,762 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tempo Inventario — Catálogo & Control Multi-Almacén</title>
+  <meta name="description" content="Tempo Inventario: catálogo en línea para clientes, portal de stock por almacén para vendedores y panel de control en tiempo real." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 rx=%2224%22 fill=%22%230d9488%22/><text x=%2250%22 y=%2268%22 text-anchor=%22middle%22 font-family=%22sans-serif%22 font-weight=%22800%22 font-size=%2256%22 fill=%22white%22>T</text></svg>" />
+  <link rel="stylesheet" href="styles.css" />
+  <!-- Supabase JS v2 (Sincronización en vivo) -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <!-- SheetJS (Exportación e importación Excel / CSV) -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+</head>
+<body>
+
+  <!-- ======================================================================
+       TOP NAVIGATION BAR
+       ====================================================================== -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-group" onclick="setMode('clientes')">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9"/>
+            <polyline points="12 7 12 12 15.5 14"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-title" id="headerStoreName">Tempo Inventario</span>
+          <span class="brand-subtitle" id="headerStoreTagline">Catálogo Oficial Cubitt &amp; Momentop</span>
+        </div>
+      </div>
+
+      <!-- 3-Mode Switcher -->
+      <nav class="mode-switcher" aria-label="Modos de vista">
+        <button type="button" class="mode-btn active" data-mode="clientes" onclick="setMode('clientes')">
+          <span>🛍️ Clientes</span>
+        </button>
+        <button type="button" class="mode-btn" data-mode="vendedores" onclick="setMode('vendedores')">
+          <span>🤝 Vendedores</span>
+        </button>
+        <button type="button" class="mode-btn" data-mode="admin" onclick="setMode('admin')">
+          <span>⚙️ Admin</span>
+        </button>
+      </nav>
+
+      <!-- Right Actions -->
+      <div class="topbar-actions">
+        <button type="button" class="sync-pill local" id="syncStatusPill" onclick="handleSyncPillClick()" title="Estado de sincronización en la nube">
+          <span class="sync-dot"></span>
+          <span id="syncStatusLabel">Local</span>
+        </button>
+
+        <button type="button" class="icon-action-btn" onclick="openShareModal()" title="Compartir enlaces de catálogo">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/>
+            <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>
+          </svg>
+          <span class="hide-mobile">Compartir</span>
+        </button>
+
+        <button type="button" class="icon-action-btn cart-btn" id="openCartBtn" onclick="openCartDrawer()" title="Ver pedido / cotización">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/>
+            <line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/>
+          </svg>
+          <span class="hide-mobile">Pedido</span>
+          <span class="cart-badge tabular" id="cartCountBadge">0</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ======================================================================
+       MAIN WORKSPACE
+       ====================================================================== -->
+  <main class="container">
+
+    <!-- ====================================================================
+         VIEW 1 & 2: CATALOGO (CLIENTES & VENDEDORES)
+         ==================================================================== -->
+    <section id="catalogSection">
+      <!-- Dynamic Hero -->
+      <div class="hero-banner" id="catalogHero">
+        <div class="hero-copy">
+          <div class="hero-eyebrow" id="heroEyebrow">✨ Catálogo en Línea</div>
+          <h1 class="hero-title" id="heroTitle">Explora nuestros productos Cubitt &amp; Momentop</h1>
+          <p class="hero-desc" id="heroDesc">Consulta fotos reales, precios actualizados y arma tu pedido directo por WhatsApp en segundos.</p>
+        </div>
+        <div class="hero-metrics" id="heroMetrics"></div>
+      </div>
+
+      <!-- Filter Toolbar -->
+      <div class="toolbar-card">
+        <div class="toolbar-row">
+          <div class="search-box">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            </svg>
+            <input type="text" id="catalogSearchInput" class="search-input" placeholder="Buscar por nombre, código SKU, color, modelo o UPC..." oninput="handleCatalogSearch(this.value)" />
+            <button type="button" class="search-clear-btn hidden" id="catalogSearchClear" onclick="clearCatalogSearch()" aria-label="Limpiar búsqueda">✕</button>
+          </div>
+
+          <div class="brand-pills" role="group" aria-label="Filtrar por marca">
+            <button type="button" class="pill-tab active" data-brand="ALL" onclick="setBrandFilter('ALL')">Todas</button>
+            <button type="button" class="pill-tab" data-brand="CUBITT" onclick="setBrandFilter('CUBITT')">Cubitt</button>
+            <button type="button" class="pill-tab" data-brand="MOMENTOP" onclick="setBrandFilter('MOMENTOP')">Momentop</button>
+          </div>
+
+          <select id="catalogSortSelect" class="select-control" onchange="setSortFilter(this.value)" aria-label="Ordenar productos">
+            <option value="featured">Orden: Destacados</option>
+            <option value="price_asc">Precio: Menor a Mayor</option>
+            <option value="price_desc">Precio: Mayor a Menor</option>
+            <option value="stock_desc">Mayor Stock</option>
+            <option value="name_asc">Nombre: A → Z</option>
+          </select>
+
+          <label class="toggle-chip" id="onlyAvailableChip">
+            <input type="checkbox" id="onlyAvailableToggle" onchange="toggleOnlyAvailable(this.checked)" />
+            <span>Solo disponibles</span>
+          </label>
+        </div>
+
+        <!-- Seller-Only Warehouse Filters + View Switch -->
+        <div class="toolbar-row hidden" id="sellerExtraToolbar" style="justify-content: space-between; border-top: 1px solid #f1f5f9; padding-top: 0.75rem;">
+          <div class="warehouse-filter-bar" id="sellerWarehousePills"></div>
+          <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+            <label class="toggle-chip" id="sellerShowCostChip" style="height: 34px; font-size: 0.78rem;">
+              <input type="checkbox" id="sellerShowCostToggle" onchange="toggleSellerCostView(this.checked)" />
+              <span>Mostrar Costo / Margen</span>
+            </label>
+            <div class="brand-pills">
+              <button type="button" class="pill-tab active" id="sellerViewCardsBtn" onclick="setSellerLayout('cards')">Tarjetas</button>
+              <button type="button" class="pill-tab" id="sellerViewTableBtn" onclick="setSellerLayout('table')">Tabla</button>
+            </div>
+            <button type="button" class="btn btn-accent btn-sm" onclick="copyFilteredClientLink()">
+              🔗 Link Clientes (este filtro)
+            </button>
+          </div>
+        </div>
+
+        <!-- Horizontal Category Chips -->
+        <div class="category-strip" id="categoryChipsStrip"></div>
+      </div>
+
+      <!-- Results Count & Quick Actions -->
+      <div class="results-bar">
+        <div class="results-meta" id="catalogResultsMeta">Mostrando productos...</div>
+        <div style="display: flex; gap: 0.5rem; align-items: center;">
+          <button type="button" class="btn btn-outline btn-sm hidden" id="resetFiltersBtn" onclick="resetCatalogFilters()">Limpiar filtros</button>
+        </div>
+      </div>
+
+      <!-- Product Grid (Clientes & Vendedores Cards) -->
+      <div class="product-grid" id="productGrid"></div>
+
+      <!-- Seller Compact Table -->
+      <div class="table-card hidden" id="sellerTableWrapper">
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead id="sellerTableHead"></thead>
+            <tbody id="sellerTableBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Empty State -->
+      <div class="empty-state hidden" id="catalogEmptyState">
+        <h3 style="margin-bottom: 0.4rem;">No encontramos productos con esos filtros</h3>
+        <p style="font-size: 0.88rem; margin-bottom: 1rem;">Prueba quitando algún filtro o buscando por otro código o color.</p>
+        <button type="button" class="btn btn-primary btn-sm" onclick="resetCatalogFilters()">Ver todo el catálogo</button>
+      </div>
+
+      <!-- Pagination -->
+      <div class="pagination-bar" id="catalogPagination"></div>
+    </section>
+
+    <!-- ====================================================================
+         VIEW 3: PANEL ADMINISTRADOR
+         ==================================================================== -->
+    <section id="adminSection" class="hidden">
+
+      <!-- Admin PIN Lock Screen -->
+      <div id="adminLockScreen" class="admin-lock-card">
+        <div class="admin-lock-icon">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+          </svg>
+        </div>
+        <h2 style="font-family: var(--font-display); font-size: 1.35rem; margin-bottom: 0.4rem;">Panel Administrador</h2>
+        <p style="font-size: 0.86rem; color: var(--text-secondary); margin-bottom: 1.25rem;">
+          Ingresa tu clave de acceso para gestionar productos, stock por almacén y sincronización en línea.
+        </p>
+        <form onsubmit="handleAdminLogin(event)" style="display: flex; flex-direction: column; gap: 0.85rem;">
+          <input type="password" id="adminPinInput" class="form-control" placeholder="Clave de administrador" autocomplete="current-password" required style="text-align: center; font-size: 1rem; letter-spacing: 0.08em;" />
+          <button type="submit" class="btn btn-primary" style="width: 100%; height: 42px;">Desbloquear Panel Admin</button>
+        </form>
+        <p style="font-size: 0.75rem; color: var(--text-muted); margin-top: 1rem;">
+          Clave inicial por defecto: <code>tempo2026</code> (puedes cambiarla en Ajustes).
+        </p>
+      </div>
+
+      <!-- Admin Unlocked Workspace -->
+      <div id="adminWorkspace" class="hidden">
+        <!-- Admin Navigation -->
+        <div class="admin-subnav">
+          <div class="admin-tabs">
+            <button type="button" class="admin-tab-btn active" data-admintab="inventory" onclick="switchAdminTab('inventory')">📦 Inventario y Stock</button>
+            <button type="button" class="admin-tab-btn" data-admintab="transfers" onclick="switchAdminTab('transfers')">🔄 Traslados</button>
+            <button type="button" class="admin-tab-btn" data-admintab="kardex" onclick="switchAdminTab('kardex')">📋 Kardex</button>
+            <button type="button" class="admin-tab-btn" data-admintab="settings" onclick="switchAdminTab('settings')">🏬 Almacenes y Ajustes</button>
+            <button type="button" class="admin-tab-btn" data-admintab="cloud" onclick="switchAdminTab('cloud')">☁️ Nube en Línea</button>
+          </div>
+          <div style="display: flex; gap: 0.5rem; align-items: center;">
+            <button type="button" class="btn btn-accent btn-sm" onclick="openProductEditor()">+ Nuevo Producto</button>
+            <button type="button" class="btn btn-outline btn-sm" onclick="handleAdminLogout()" title="Bloquear panel admin">🔒 Salir</button>
+          </div>
+        </div>
+
+        <!-- ADMIN TAB 1: INVENTARIO Y STOCK -->
+        <div id="adminTab-inventory">
+          <div class="kpi-grid" id="adminKpiGrid"></div>
+
+          <div class="toolbar-card">
+            <div class="toolbar-row">
+              <div class="search-box">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+                <input type="text" id="adminSearchInput" class="search-input" placeholder="Buscar SKU, producto, categoría o UPC..." oninput="handleAdminFilterChange()" />
+              </div>
+
+              <select id="adminBrandFilter" class="select-control" onchange="handleAdminFilterChange()">
+                <option value="ALL">Todas las marcas</option>
+                <option value="CUBITT">Cubitt</option>
+                <option value="MOMENTOP">Momentop</option>
+              </select>
+
+              <select id="adminCategoryFilter" class="select-control" onchange="handleAdminFilterChange()" style="max-width: 240px;">
+                <option value="ALL">Todas las categorías</option>
+              </select>
+
+              <select id="adminStatusFilter" class="select-control" onchange="handleAdminFilterChange()">
+                <option value="ALL">Todos los estados</option>
+                <option value="DISPONIBLE">Disponibles</option>
+                <option value="STOCK_POSITIVE">Con stock físico (&gt; 0)</option>
+                <option value="BAJO">Stock bajo</option>
+                <option value="AGOTADO">Agotados</option>
+              </select>
+            </div>
+
+            <div class="toolbar-row" style="justify-content: space-between; border-top: 1px solid #f1f5f9; padding-top: 0.7rem;">
+              <div class="results-meta" id="adminResultsMeta">0 productos</div>
+              <div style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
+                <button type="button" class="btn btn-outline btn-sm" onclick="exportInventoryExcel()">📤 Exportar Excel</button>
+                <label class="btn btn-outline btn-sm" style="cursor: pointer;">
+                  📥 Importar Excel/CSV
+                  <input type="file" id="importExcelInput" accept=".xlsx,.xls,.csv" class="hidden" onchange="handleImportExcel(event)" />
+                </label>
+                <button type="button" class="btn btn-outline btn-sm" onclick="exportJsonBackup()">💾 Respaldo JSON</button>
+                <label class="btn btn-outline btn-sm" style="cursor: pointer;">
+                  ♻️ Restaurar JSON
+                  <input type="file" id="importJsonInput" accept=".json" class="hidden" onchange="handleImportJson(event)" />
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="table-card">
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead id="adminTableHead"></thead>
+                <tbody id="adminTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="pagination-bar" id="adminPagination"></div>
+        </div>
+
+        <!-- ADMIN TAB 2: TRASLADOS ENTRE ALMACENES -->
+        <div id="adminTab-transfers" class="hidden">
+          <div class="panel-grid">
+            <div class="panel-card">
+              <h3>🔄 Registrar Traslado entre Almacenes</h3>
+              <p class="panel-sub">Mueve unidades entre tus sedes con actualización inmediata de stock y registro en el Kardex.</p>
+              <form onsubmit="handleSubmitTransfer(event)" class="form-grid">
+                <div class="form-group full">
+                  <label class="form-label" for="transferProductSearch">Buscar Producto (SKU o Nombre)</label>
+                  <input type="text" id="transferProductSearch" class="form-control" list="transferProductDatalist" placeholder="Ej: CTBLT-1 o Belt Bag..." oninput="updateTransferStockPreview()" required />
+                  <datalist id="transferProductDatalist"></datalist>
+                  <div id="transferStockPreview" style="font-size: 0.78rem; color: var(--text-secondary); margin-top: 4px;"></div>
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="transferFromWh">Almacén Origen</label>
+                  <select id="transferFromWh" class="form-control" onchange="updateTransferStockPreview()" required></select>
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="transferToWh">Almacén Destino</label>
+                  <select id="transferToWh" class="form-control" required></select>
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="transferQty">Cantidad a Trasladar</label>
+                  <input type="number" id="transferQty" class="form-control" min="1" value="1" required />
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="transferActor">Responsable</label>
+                  <input type="text" id="transferActor" class="form-control" placeholder="Nombre del encargado" value="Admin" />
+                </div>
+                <div class="form-group full">
+                  <label class="form-label" for="transferNote">Nota / Referencia</label>
+                  <input type="text" id="transferNote" class="form-control" placeholder="Ej: Reposición de vitrina fin de semana" />
+                </div>
+                <div class="form-group full">
+                  <button type="submit" class="btn btn-accent" style="width: 100%; height: 42px;">Confirmar Traslado de Inventario</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="panel-card">
+              <h3>📦 Resumen de Stock por Sede</h3>
+              <p class="panel-sub">Distribución actual de unidades y valor PVP en cada almacén activo.</p>
+              <div id="transferWarehouseSummary" style="display: flex; flex-direction: column; gap: 0.75rem;"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ADMIN TAB 3: KARDEX / MOVIMIENTOS -->
+        <div id="adminTab-kardex" class="hidden">
+          <div class="toolbar-card">
+            <div class="toolbar-row">
+              <div class="search-box">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                  <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+                </svg>
+                <input type="text" id="kardexSearchInput" class="search-input" placeholder="Buscar por SKU, producto, responsable o nota..." oninput="renderKardexTable()" />
+              </div>
+              <select id="kardexTypeFilter" class="select-control" onchange="renderKardexTable()">
+                <option value="ALL">Todos los tipos</option>
+                <option value="ENTRADA">Entradas</option>
+                <option value="SALIDA">Salidas</option>
+                <option value="TRASLADO">Traslados</option>
+                <option value="AJUSTE">Ajustes</option>
+              </select>
+              <button type="button" class="btn btn-outline btn-sm" onclick="exportKardexCsv()">📤 Exportar Kardex CSV</button>
+            </div>
+          </div>
+
+          <div class="table-card">
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Fecha</th>
+                    <th>Tipo</th>
+                    <th>Producto</th>
+                    <th>Almacén</th>
+                    <th>Cant.</th>
+                    <th>Stock Ant → Nuevo</th>
+                    <th>Responsable / Nota</th>
+                  </tr>
+                </thead>
+                <tbody id="kardexTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- ADMIN TAB 4: ALMACENES Y AJUSTES -->
+        <div id="adminTab-settings" class="hidden">
+          <div class="panel-grid">
+            <div class="panel-card">
+              <h3>⚙️ Configuración de Tienda y Catálogo</h3>
+              <p class="panel-sub">Personaliza cómo ven tu catálogo los clientes y vendedores.</p>
+              <form onsubmit="handleSaveSettings(event)" class="form-grid">
+                <div class="form-group full">
+                  <label class="form-label" for="settingStoreName">Nombre de la App / Tienda</label>
+                  <input type="text" id="settingStoreName" class="form-control" required />
+                </div>
+                <div class="form-group full">
+                  <label class="form-label" for="settingStoreTagline">Subtítulo / Eslogan</label>
+                  <input type="text" id="settingStoreTagline" class="form-control" />
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="settingWhatsapp">WhatsApp para Pedidos (con código país)</label>
+                  <input type="text" id="settingWhatsapp" class="form-control" placeholder="Ej: 584121234567" />
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="settingAdminPin">Clave de Administrador</label>
+                  <input type="text" id="settingAdminPin" class="form-control" required />
+                </div>
+                <div class="form-group full" style="gap: 8px; margin-top: 4px;">
+                  <label style="display: flex; align-items: center; gap: 8px; font-size: 0.85rem; cursor: pointer;">
+                    <input type="checkbox" id="settingSellerCost" style="accent-color: var(--accent); width: 16px; height: 16px;" />
+                    Permitir que los <strong>Vendedores</strong> puedan ver costo mayorista y margen
+                  </label>
+                  <label style="display: flex; align-items: center; gap: 8px; font-size: 0.85rem; cursor: pointer;">
+                    <input type="checkbox" id="settingClientOutOfStock" style="accent-color: var(--accent); width: 16px; height: 16px;" />
+                    Mostrar productos agotados por defecto en <strong>Catálogo Clientes</strong>
+                  </label>
+                  <label style="display: flex; align-items: center; gap: 8px; font-size: 0.85rem; cursor: pointer;">
+                    <input type="checkbox" id="settingClientStockQty" style="accent-color: var(--accent); width: 16px; height: 16px;" />
+                    Mostrar cantidad exacta de stock a <strong>Clientes</strong> (si está desactivado, solo ven "Disponible")
+                  </label>
+                </div>
+                <div class="form-group full">
+                  <button type="submit" class="btn btn-primary" style="width: 100%; height: 42px;">Guardar Configuración</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="panel-card">
+              <h3>🏬 Almacenes / Sedes</h3>
+              <p class="panel-sub">Edita los nombres o agrega nuevas sedes. El stock se controla independientemente por cada almacén.</p>
+              <div id="warehousesSettingsList" style="display: flex; flex-direction: column; gap: 0.65rem; margin-bottom: 1rem;"></div>
+              <form onsubmit="handleAddWarehouse(event)" style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+                <input type="text" id="newWarehouseName" class="form-control" placeholder="Nombre nuevo almacén (Ej: Caracas)" style="flex: 1; min-width: 180px;" required />
+                <input type="color" id="newWarehouseColor" value="#0ea5e9" style="width: 44px; height: 40px; border: 1px solid var(--border); border-radius: 8px; padding: 3px; cursor: pointer;" />
+                <button type="submit" class="btn btn-accent">+ Agregar</button>
+              </form>
+
+              <hr style="border: none; border-top: 1px solid var(--border); margin: 1.35rem 0;" />
+              <h4 style="font-size: 0.9rem; margin-bottom: 0.5rem;">Restaurar Catálogo Base</h4>
+              <p style="font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 0.75rem;">
+                Si necesitas volver a los 374 productos originales importados de <code>appjdpcubitt.vercel.app</code>.
+              </p>
+              <button type="button" class="btn btn-danger btn-sm" onclick="resetCatalogToInitial()">Restaurar Catálogo Base</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- ADMIN TAB 5: NUBE EN LÍNEA (SUPABASE) -->
+        <div id="adminTab-cloud" class="hidden">
+          <div class="panel-grid">
+            <div class="panel-card">
+              <h3>☁️ Conexión en Tiempo Real (Supabase)</h3>
+              <p class="panel-sub">Conecta tu proyecto gratuito de Supabase para que cualquier cambio en tu inventario se refleje al instante en el teléfono de tus clientes y vendedores.</p>
+
+              <div id="cloudStatusBanner" style="padding: 0.85rem 1rem; border-radius: var(--radius-sm); background: var(--warning-soft); border: 1px solid #fde68a; font-size: 0.84rem; margin-bottom: 1rem;">
+                <strong>Modo Local:</strong> Tus cambios se guardan en este navegador. Conecta Supabase abajo para sincronizar en línea.
+              </div>
+
+              <form onsubmit="handleSaveSupabaseConfig(event)" class="form-grid">
+                <div class="form-group full">
+                  <label class="form-label" for="supabaseUrlInput">Supabase Project URL</label>
+                  <input type="url" id="supabaseUrlInput" class="form-control" placeholder="https://tuproyecto.supabase.co" />
+                </div>
+                <div class="form-group full">
+                  <label class="form-label" for="supabaseKeyInput">Supabase Anon / Publishable Key</label>
+                  <input type="text" id="supabaseKeyInput" class="form-control" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..." />
+                </div>
+                <div class="form-group full" style="display: flex; gap: 0.55rem; flex-wrap: wrap;">
+                  <button type="submit" class="btn btn-primary">Guardar y Conectar</button>
+                  <button type="button" class="btn btn-outline" onclick="handleTestSupabase()">Probar Conexión</button>
+                  <button type="button" class="btn btn-outline" onclick="handleDisconnectSupabase()">Desconectar</button>
+                </div>
+              </form>
+
+              <hr style="border: none; border-top: 1px solid var(--border); margin: 1.25rem 0;" />
+
+              <div style="display: flex; flex-direction: column; gap: 0.65rem;">
+                <h4 style="font-size: 0.9rem;">Acciones de Sincronización</h4>
+                <div style="display: flex; gap: 0.55rem; flex-wrap: wrap;">
+                  <button type="button" class="btn btn-accent" id="btnPushAllCloud" onclick="handlePushAllToCloud()">⬆️ Subir Catálogo Completo a la Nube</button>
+                  <button type="button" class="btn btn-outline" onclick="handlePullFromCloud()">⬇️ Descargar desde la Nube</button>
+                </div>
+                <div id="cloudSyncProgress" style="font-size: 0.8rem; color: var(--text-secondary);"></div>
+              </div>
+
+              <hr style="border: none; border-top: 1px solid var(--border); margin: 1.25rem 0;" />
+
+              <div>
+                <h4 style="font-size: 0.9rem; margin-bottom: 0.35rem;">🚀 Publicar en Vercel / Internet para Clientes y Vendedores</h4>
+                <p style="font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 0.7rem;">
+                  Descarga tu archivo <code>js/config.js</code> con tus credenciales integradas, reemplázalo en la carpeta del proyecto y sube la carpeta a Vercel. Así cualquier cliente que abra el link verá el inventario en vivo sin configurar nada.
+                </p>
+                <button type="button" class="btn btn-primary btn-sm" onclick="downloadProductionConfigJs()">📄 Descargar js/config.js listo para Producción</button>
+              </div>
+            </div>
+
+            <div class="panel-card">
+              <h3>🛠️ Guía Rápida de Instalación (2 minutos)</h3>
+              <p class="panel-sub">Sigue estos 4 pasos en <a href="https://supabase.com" target="_blank" rel="noopener" style="color: var(--accent); font-weight: 700;">supabase.com</a> (plan gratis):</p>
+              <ol style="padding-left: 1.2rem; font-size: 0.84rem; color: var(--text-secondary); display: flex; flex-direction: column; gap: 0.5rem; margin-bottom: 1rem;">
+                <li>Crea un proyecto nuevo en Supabase (gratuito).</li>
+                <li>Ve a <strong>SQL Editor → New Query</strong>, pega el código de abajo y haz clic en <strong>Run</strong>.</li>
+                <li>Ve a <strong>Project Settings → API</strong> y copia tu <strong>Project URL</strong> y <strong>anon public key</strong> en el formulario de la izquierda.</li>
+                <li>Haz clic en <strong>«Guardar y Conectar»</strong> y luego en <strong>«Subir Catálogo Completo a la Nube»</strong> para cargar los 374 productos.</li>
+              </ol>
+
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.45rem;">
+                <span class="form-label" style="margin: 0;">SQL de Tablas + Realtime:</span>
+                <button type="button" class="btn btn-outline btn-xs" onclick="copySupabaseSql()">📋 Copiar SQL</button>
+              </div>
+              <textarea id="supabaseSqlTextarea" class="code-block" readonly></textarea>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ======================================================================
+       MODAL 1: FICHA DE PRODUCTO / GALERÍA LIGHTBOX
+       ====================================================================== -->
+  <div class="modal-backdrop hidden" id="productDetailModal" onclick="if(event.target===this) closeProductDetailModal()">
+    <div class="modal-box">
+      <div class="modal-header">
+        <div style="display: flex; align-items: center; gap: 0.6rem;">
+          <span class="brand-tag" id="detailBrandTag">CUBITT</span>
+          <h3 id="detailModalTitle">Detalle del Producto</h3>
+        </div>
+        <button type="button" class="modal-close" onclick="closeProductDetailModal()" aria-label="Cerrar">✕</button>
+      </div>
+      <div class="modal-body" id="productDetailBody"></div>
+    </div>
+  </div>
+
+  <!-- ======================================================================
+       MODAL 2: CREAR / EDITAR PRODUCTO (ADMIN)
+       ====================================================================== -->
+  <div class="modal-backdrop hidden" id="productEditorModal" onclick="if(event.target===this) closeProductEditor()">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="editorModalTitle">Nuevo Producto</h3>
+        <button type="button" class="modal-close" onclick="closeProductEditor()" aria-label="Cerrar">✕</button>
+      </div>
+      <form onsubmit="handleSaveProductEditor(event)">
+        <div class="modal-body">
+          <input type="hidden" id="editOriginalCode" />
+          <div class="form-grid">
+            <div class="form-group">
+              <label class="form-label" for="editCode">Código SKU *</label>
+              <input type="text" id="editCode" class="form-control" placeholder="Ej: CTBLT-1" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="editBrand">Marca *</label>
+              <select id="editBrand" class="form-control">
+                <option value="CUBITT">CUBITT</option>
+                <option value="MOMENTOP">MOMENTOP</option>
+                <option value="OTRA">OTRA</option>
+              </select>
+            </div>
+            <div class="form-group full">
+              <label class="form-label" for="editDescription">Nombre / Descripción del Producto *</label>
+              <input type="text" id="editDescription" class="form-control" placeholder="Ej: Belt Bag Cubitt Obsidian Black" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="editCategory">Categoría *</label>
+              <input type="text" id="editCategory" class="form-control" list="categoriesDatalist" required />
+              <datalist id="categoriesDatalist"></datalist>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="editStatus">Estado en Catálogo</label>
+              <select id="editStatus" class="form-control">
+                <option value="DISPONIBLE">DISPONIBLE</option>
+                <option value="BAJO_PEDIDO">BAJO PEDIDO</option>
+                <option value="AGOTADO">AGOTADO</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="editPvp">Precio Venta PVP (USD) *</label>
+              <input type="number" id="editPvp" class="form-control" step="0.01" min="0" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="editMayor">Costo / Mayor (USD)</label>
+              <input type="number" id="editMayor" class="form-control" step="0.01" min="0" value="0" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="editColor">Color</label>
+              <input type="text" id="editColor" class="form-control" placeholder="Ej: Obsidian Black" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="editModel">Modelo / Línea</label>
+              <input type="text" id="editModel" class="form-control" placeholder="Ej: Gen 4 / 32 oz" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="editUpc">Código de Barras (UPC)</label>
+              <input type="text" id="editUpc" class="form-control" placeholder="Opcional" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="editMinStock">Alerta Stock Mínimo</label>
+              <input type="number" id="editMinStock" class="form-control" min="0" value="3" />
+            </div>
+
+            <!-- Dynamic Stock Per Warehouse Inputs -->
+            <div class="form-group full" style="background: #f8fafc; padding: 0.9rem; border-radius: var(--radius-sm); border: 1px solid var(--border);">
+              <label class="form-label" style="margin-bottom: 0.5rem;">Stock por Almacén</label>
+              <div class="form-grid" id="editorWarehouseStocks"></div>
+            </div>
+
+            <div class="form-group full">
+              <label class="form-label" for="editNotes">Notas / Especificaciones</label>
+              <textarea id="editNotes" class="form-control" rows="2" placeholder="Detalles adicionales visibles en la ficha del producto..."></textarea>
+            </div>
+
+            <!-- Multi-Photo Manager -->
+            <div class="form-group full" style="background: #f8fafc; padding: 0.9rem; border-radius: var(--radius-sm); border: 1px solid var(--border);">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.65rem; flex-wrap: wrap; gap: 0.5rem;">
+                <label class="form-label" style="margin: 0;">Galería de Imágenes (la #1 es la portada)</label>
+                <div style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
+                  <label class="btn btn-outline btn-xs" style="cursor: pointer;">
+                    📷 Subir Foto
+                    <input type="file" accept="image/*" multiple class="hidden" onchange="handleEditorPhotoUpload(event)" />
+                  </label>
+                  <button type="button" class="btn btn-outline btn-xs" onclick="handleEditorAddPhotoUrl()">🔗 Agregar por URL</button>
+                </div>
+              </div>
+              <div class="photo-slots" id="editorPhotoSlots"></div>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" onclick="closeProductEditor()">Cancelar</button>
+          <button type="submit" class="btn btn-accent">Guardar Producto</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ======================================================================
+       MODAL 3: AJUSTE RÁPIDO DE STOCK (ENTRADA / SALIDA / AJUSTE)
+       ====================================================================== -->
+  <div class="modal-backdrop hidden" id="quickAdjustModal" onclick="if(event.target===this) closeQuickAdjustModal()">
+    <div class="modal-box modal-sm">
+      <div class="modal-header">
+        <h3>Ajuste Rápido de Stock</h3>
+        <button type="button" class="modal-close" onclick="closeQuickAdjustModal()" aria-label="Cerrar">✕</button>
+      </div>
+      <form onsubmit="handleConfirmQuickAdjust(event)">
+        <div class="modal-body">
+          <input type="hidden" id="adjustProductCode" />
+          <div id="adjustProductHeader" style="display: flex; align-items: center; gap: 0.75rem; margin-bottom: 1rem; padding: 0.75rem; background: var(--bg-page); border-radius: var(--radius-sm);"></div>
+
+          <div class="form-grid">
+            <div class="form-group full">
+              <label class="form-label" for="adjustWarehouse">Almacén</label>
+              <select id="adjustWarehouse" class="form-control" required></select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="adjustType">Tipo de Movimiento</label>
+              <select id="adjustType" class="form-control" required>
+                <option value="ENTRADA">➕ Entrada (Sumar)</option>
+                <option value="SALIDA">➖ Salida (Restar)</option>
+                <option value="AJUSTE">🎯 Fijar Stock Exacto</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="adjustQty">Cantidad</label>
+              <input type="number" id="adjustQty" class="form-control" min="0" value="1" required />
+            </div>
+            <div class="form-group full">
+              <label class="form-label" for="adjustNote">Motivo / Referencia</label>
+              <input type="text" id="adjustNote" class="form-control" placeholder="Ej: Compra factura #1024, venta directa, conteo físico..." />
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" onclick="closeQuickAdjustModal()">Cancelar</button>
+          <button type="submit" class="btn btn-accent">Aplicar Movimiento</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ======================================================================
+       MODAL 4: COMPARTIR ENLACES (CLIENTES / VENDEDORES / ADMIN)
+       ====================================================================== -->
+  <div class="modal-backdrop hidden" id="shareModal" onclick="if(event.target===this) closeShareModal()">
+    <div class="modal-box modal-sm">
+      <div class="modal-header">
+        <h3>🔗 Compartir Tempo Inventario</h3>
+        <button type="button" class="modal-close" onclick="closeShareModal()" aria-label="Cerrar">✕</button>
+      </div>
+      <div class="modal-body" style="display: flex; flex-direction: column; gap: 1rem;">
+        <p style="font-size: 0.85rem; color: var(--text-secondary);">
+          Envía a cada persona el enlace directo según su perfil. Los clientes solo verán el catálogo y precios PVP; los vendedores verán stock real por almacén.
+        </p>
+
+        <div class="form-group">
+          <label class="form-label">🛍️ Enlace para Clientes (Catálogo Público)</label>
+          <div style="display: flex; gap: 0.45rem;">
+            <input type="text" id="shareLinkClients" class="form-control" readonly />
+            <button type="button" class="btn btn-accent btn-sm" onclick="copyInputLink('shareLinkClients')">Copiar</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">🤝 Enlace para Vendedores (Stock por Sede)</label>
+          <div style="display: flex; gap: 0.45rem;">
+            <input type="text" id="shareLinkSellers" class="form-control" readonly />
+            <button type="button" class="btn btn-primary btn-sm" onclick="copyInputLink('shareLinkSellers')">Copiar</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">⚙️ Enlace Panel Administrador (con clave)</label>
+          <div style="display: flex; gap: 0.45rem;">
+            <input type="text" id="shareLinkAdmin" class="form-control" readonly />
+            <button type="button" class="btn btn-outline btn-sm" onclick="copyInputLink('shareLinkAdmin')">Copiar</button>
+          </div>
+        </div>
+
+        <div style="display: flex; gap: 0.55rem; padding-top: 0.4rem;">
+          <button type="button" class="btn btn-whatsapp" style="flex: 1;" onclick="shareCatalogOnWhatsApp('clientes')">WhatsApp Clientes</button>
+          <button type="button" class="btn btn-outline" style="flex: 1;" onclick="shareCatalogOnWhatsApp('vendedores')">WhatsApp Vendedores</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================================================================
+       SLIDE-OVER DRAWER: CARRITO / COTIZACIÓN WHATSAPP
+       ====================================================================== -->
+  <div class="drawer-backdrop hidden" id="cartDrawer" onclick="if(event.target===this) closeCartDrawer()">
+    <aside class="drawer-panel" aria-label="Resumen de pedido">
+      <div class="drawer-header">
+        <div>
+          <h3 style="font-family: var(--font-display); font-size: 1.05rem;">🛍️ Mi Pedido / Cotización</h3>
+          <span style="font-size: 0.78rem; color: var(--text-secondary);" id="cartDrawerSubtitle">0 artículos seleccionados</span>
+        </div>
+        <button type="button" class="modal-close" onclick="closeCartDrawer()" aria-label="Cerrar">✕</button>
+      </div>
+      <div class="drawer-body" id="cartItemsList"></div>
+      <div class="drawer-footer">
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem;">
+          <input type="text" id="cartCustomerName" class="form-control" placeholder="Tu nombre (opcional)" style="font-size: 0.82rem; padding: 0.45rem 0.65rem;" />
+          <input type="text" id="cartCustomerCity" class="form-control" placeholder="Ciudad / Sede" style="font-size: 0.82rem; padding: 0.45rem 0.65rem;" />
+        </div>
+        <div style="display: flex; justify-content: space-between; align-items: baseline;">
+          <span style="font-size: 0.88rem; color: var(--text-secondary); font-weight: 600;">Total Estimado</span>
+          <span class="tabular" id="cartTotalAmount" style="font-family: var(--font-display); font-size: 1.4rem; font-weight: 800;">$0.00</span>
+        </div>
+        <div style="display: flex; gap: 0.5rem;">
+          <button type="button" class="btn btn-whatsapp" style="flex: 1; height: 42px;" onclick="sendCartToWhatsApp()">
+            💬 Enviar por WhatsApp
+          </button>
+          <button type="button" class="btn btn-outline" onclick="copyCartQuoteText()" title="Copiar texto de cotización">
+            📋 Copiar
+          </button>
+        </div>
+        <button type="button" class="btn btn-outline btn-xs" onclick="clearCart()" style="align-self: center; color: var(--text-muted);">
+          Vaciar pedido
+        </button>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Toast Notifications -->
+  <div class="toast-stack" id="toastStack"></div>
+
+  <!-- Scripts -->
+  <script src="js/config.js"></script>
+  <script src="data/products.js"></script>
+  <script src="js/supabase-sync.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
