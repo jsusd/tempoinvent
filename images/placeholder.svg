@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" fill="none">
+  <rect width="400" height="400" fill="#F4F6F9"/>
+  <rect x="112" y="108" width="176" height="148" rx="18" fill="#E5E9F0"/>
+  <circle cx="160" cy="156" r="18" fill="#CBD5E1"/>
+  <path d="M126 238L178 186L218 222L248 196L274 238H126Z" fill="#94A3B8"/>
+  <text x="200" y="294" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="16" font-weight="600" fill="#64748B">TEMPO INVENTARIO</text>
+  <text x="200" y="316" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13" fill="#94A3B8">Sin imagen disponible</text>
+</svg>
