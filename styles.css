@@ -2,21 +2,25 @@
    TEMPO INVENTARIO — Design System & Responsive Stylesheet
    ========================================================================== */
 :root {
-  --bg-page: #f5f7fa;
+  /* Paleta Oficial Tempo (Manual de Marca) */
+  --bg-page: #f6f4ef;          /* Crema · Fondo claro */
   --bg-surface: #ffffff;
-  --bg-subtle: #eef2f6;
-  --bg-dark: #0b0f19;
-  --bg-dark-elevated: #151b2c;
+  --bg-subtle: #edeae2;
+  --bg-dark: #17233f;          /* Azul noche · Texto y fondos */
+  --bg-dark-elevated: #213156;
 
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #94a3b8;
+  --text-primary: #17233f;     /* Azul noche */
+  --text-secondary: #5b6475;   /* Gris pizarra */
+  --text-muted: #7c8596;
   --text-inverse: #ffffff;
 
-  --accent: #0d9488;
-  --accent-hover: #0f766e;
-  --accent-soft: #f0fdfa;
-  --accent-border: #99f6e4;
+  --coral: #ff6a4d;            /* Coral · Símbolo y acentos */
+  --coral-hover: #f25739;
+
+  --accent: #0e9aa0;           /* Turquesa · Detalles, botones */
+  --accent-hover: #0b7d82;
+  --accent-soft: #eef9f9;
+  --accent-border: #99e2e5;
 
   --blue: #2563eb;
   --blue-soft: #eff6ff;
@@ -30,8 +34,8 @@
   --danger: #dc2626;
   --danger-soft: #fef2f2;
 
-  --border: #e2e8f0;
-  --border-strong: #cbd5e1;
+  --border: #e3dfd6;
+  --border-strong: #cbc5b9;
 
   --radius-xs: 6px;
   --radius-sm: 10px;
@@ -39,12 +43,12 @@
   --radius-lg: 20px;
   --radius-pill: 999px;
 
-  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06);
-  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.08);
-  --shadow-lg: 0 20px 50px rgba(15, 23, 42, 0.16);
+  --shadow-xs: 0 1px 2px rgba(23, 35, 63, 0.05);
+  --shadow-sm: 0 2px 8px rgba(23, 35, 63, 0.07);
+  --shadow-md: 0 8px 24px rgba(23, 35, 63, 0.1);
+  --shadow-lg: 0 20px 50px rgba(23, 35, 63, 0.18);
 
-  --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-display: 'Outfit', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
 }
 
@@ -100,9 +104,9 @@ img {
   position: sticky;
   top: 0;
   z-index: 50;
-  background: rgba(11, 15, 25, 0.96);
+  background: rgba(23, 35, 63, 0.97);
   backdrop-filter: blur(14px);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
   color: var(--text-inverse);
 }
 
@@ -120,39 +124,45 @@ img {
 .brand-group {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
+  gap: 0.65rem;
   cursor: pointer;
 }
 
-.brand-mark {
-  width: 38px;
-  height: 38px;
-  border-radius: 11px;
-  background: linear-gradient(135deg, #14b8a6 0%, #0f766e 100%);
-  display: grid;
-  place-items: center;
-  box-shadow: 0 4px 14px rgba(20, 184, 166, 0.32);
+.brand-tempo-lockup {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.brand-mark-svg {
+  height: 26px;
+  width: auto;
+  display: block;
   flex-shrink: 0;
 }
 
 .brand-text {
   display: flex;
   flex-direction: column;
-  line-height: 1.15;
+  line-height: 1.05;
 }
 
 .brand-title {
   font-family: var(--font-display);
   font-weight: 800;
-  font-size: 1.05rem;
-  letter-spacing: -0.02em;
+  font-size: 1.45rem;
+  letter-spacing: -0.03em;
   color: #ffffff;
+  text-transform: lowercase;
 }
 
 .brand-subtitle {
-  font-size: 0.72rem;
-  color: #94a3b8;
-  font-weight: 500;
+  font-size: 0.62rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.68);
+  font-weight: 600;
+  margin-top: 2px;
 }
 
 /* Mode Switcher */
@@ -191,13 +201,13 @@ img {
 }
 
 .mode-btn.active[data-mode="vendedores"] {
-  background: #14b8a6;
-  color: #042f2e;
+  background: var(--accent);
+  color: #ffffff;
 }
 
 .mode-btn.active[data-mode="admin"] {
-  background: #f59e0b;
-  color: #1c1917;
+  background: var(--coral);
+  color: #ffffff;
 }
 
 .topbar-actions {
@@ -300,10 +310,10 @@ img {
 .hero-banner {
   position: relative;
   border-radius: var(--radius-lg);
-  background: linear-gradient(125deg, #0b0f19 0%, #132238 55%, #0f3d3e 100%);
+  background: linear-gradient(130deg, #17233f 0%, #1d2e52 62%, #133c4b 100%);
   color: #ffffff;
-  padding: 1.75rem 2rem;
-  margin-bottom: 1.4rem;
+  padding: 1.65rem 2rem;
+  margin-bottom: 1rem;
   overflow: hidden;
   display: flex;
   align-items: center;
@@ -318,11 +328,128 @@ img {
   position: absolute;
   right: -60px;
   top: -80px;
-  width: 280px;
-  height: 280px;
+  width: 300px;
+  height: 300px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(20, 184, 166, 0.28) 0%, transparent 70%);
+  background: radial-gradient(circle, rgba(255, 106, 77, 0.22) 0%, transparent 70%);
   pointer-events: none;
+}
+
+/* ==========================================================================
+   FRANJA DE MARCAS ("MARCAS EN TEMPO" — Manual de Marca Pág. 4)
+   ========================================================================== */
+.brands-strip {
+  background: var(--bg-dark);
+  color: #ffffff;
+  border-radius: var(--radius-md);
+  padding: 0.9rem 1.4rem;
+  margin-bottom: 1.15rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.2rem;
+  flex-wrap: wrap;
+  box-shadow: var(--shadow-sm);
+}
+
+.brands-strip-label {
+  font-family: var(--font-display);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.76);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.7rem;
+}
+
+.brands-strip-logos {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+}
+
+.brand-logo-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.5rem 1.05rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+  color: #ffffff;
+  transition: all 0.18s ease;
+  min-height: 44px;
+}
+
+.brand-logo-btn:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.brand-logo-btn.active {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: var(--coral);
+  box-shadow: 0 0 0 2px rgba(255, 106, 77, 0.35);
+}
+
+.brand-logo-btn img {
+  height: 22px;
+  width: auto;
+  max-width: 138px;
+  object-fit: contain;
+  display: block;
+}
+
+.brand-divider {
+  width: 1px;
+  height: 24px;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+/* Branded Footer */
+.app-footer {
+  max-width: 1400px;
+  margin: 0 auto 2rem;
+  padding: 1.2rem 1.5rem;
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.footer-tempo-group {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+}
+
+.footer-brands-group {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.footer-brand-dark-img {
+  height: 20px;
+  width: auto;
+  object-fit: contain;
+  filter: brightness(0) saturate(100%) invert(12%) sepia(25%) saturate(1850%) hue-rotate(192deg) brightness(95%) contrast(94%);
+  opacity: 0.85;
+}
+
+.footer-brand-sep {
+  width: 1px;
+  height: 20px;
+  background: var(--border-strong);
 }
 
 .hero-copy {
