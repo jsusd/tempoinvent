@@ -1201,6 +1201,131 @@ img {
   border-top: 3px solid var(--success);
 }
 
+/* Independent Brand Valuation Cards (Cubitt Propio vs Momentop Tercero) */
+.brand-valuation-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+}
+
+.brand-valuation-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.brand-val-card {
+  background: var(--bg-surface);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 1.15rem 1.25rem;
+  box-shadow: var(--shadow-xs);
+  cursor: pointer;
+  transition: all 0.18s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+
+.brand-val-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-sm);
+}
+
+.brand-val-card.active-cubitt {
+  border-color: var(--bg-dark);
+  box-shadow: 0 0 0 2px rgba(23, 35, 63, 0.16);
+}
+
+.brand-val-card.active-momentop {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(14, 154, 160, 0.2);
+}
+
+.brand-val-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.ownership-pill {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  letter-spacing: 0.02em;
+}
+
+.ownership-pill.propio {
+  background: #e8eefc;
+  color: #17233f;
+  border: 1px solid #c5d4f6;
+}
+
+.ownership-pill.tercero {
+  background: var(--accent-soft);
+  color: #0b6e72;
+  border: 1px solid var(--accent-border);
+}
+
+.brand-val-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.brand-val-metric {
+  background: var(--bg-page);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.6rem 0.75rem;
+}
+
+.brand-val-metric-label {
+  font-size: 0.67rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.brand-val-metric-val {
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 800;
+  margin-top: 2px;
+}
+
+.brand-val-wh {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  padding-top: 0.55rem;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 960px) {
+  .brand-valuation-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .brand-val-metrics {
+    grid-template-columns: 1fr;
+  }
+}
+
 .kpi-label {
   font-size: 0.76rem;
   font-weight: 600;

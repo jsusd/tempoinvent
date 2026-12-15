@@ -1446,67 +1446,157 @@
     else if (state.adminTab === 'cloud') renderCloudTab();
   }
 
+  window.selectAdminBrandScope = function (brand) {
+    const sel = document.getElementById('adminBrandFilter');
+    if (sel) sel.value = brand || 'ALL';
+    const catSel = document.getElementById('adminCategoryFilter');
+    if (catSel) catSel.value = 'ALL';
+    state.adminPage = 1;
+    renderAdminInventory();
+  };
+
+  function computeBrandValuationStats(productsList, whs) {
+    const skus = productsList.length;
+    const skusWithStock = productsList.filter((p) => p.stock > 0).length;
+    const units = productsList.reduce((s, p) => s + p.stock, 0);
+    const costVal = productsList.reduce((s, p) => s + p.stock * p.mayor, 0);
+    const pvpVal = productsList.reduce((s, p) => s + p.stock * p.pvp, 0);
+    const profit = pvpVal - costVal;
+    const marginPct = pvpVal > 0 ? (profit / pvpVal) * 100 : 0;
+    const roiPct = costVal > 0 ? (profit / costVal) * 100 : 0;
+    const lowStock = productsList.filter((p) => p.stock > 0 && p.stock <= (p.minStock || 3)).length;
+    const outOfStock = productsList.filter((p) => !isProductAvailable(p)).length;
+    const whBreakdown = whs.map((w) => {
+      const u = productsList.reduce((acc, p) => acc + ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0), 0);
+      const c = productsList.reduce((acc, p) => acc + ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0) * p.mayor, 0);
+      const v = productsList.reduce((acc, p) => acc + ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0) * p.pvp, 0);
+      return { wh: w, units: u, cost: c, pvp: v };
+    });
+    return { skus, skusWithStock, units, costVal, pvpVal, profit, marginPct, roiPct, lowStock, outOfStock, whBreakdown };
+  }
+
   function renderAdminInventory() {
     const whs = getActiveWarehouses();
-    const totalSkus = state.products.length;
-    const totalUnits = state.products.reduce((s, p) => s + p.stock, 0);
-    const totalPvpVal = state.products.reduce((s, p) => s + p.stock * p.pvp, 0);
-    const totalCostVal = state.products.reduce((s, p) => s + p.stock * p.mayor, 0);
-    const totalProfit = totalPvpVal - totalCostVal;
-    const marginPct = totalPvpVal > 0 ? (totalProfit / totalPvpVal) * 100 : 0;
-    const roiPct = totalCostVal > 0 ? (totalProfit / totalCostVal) * 100 : 0;
-    const lowStock = state.products.filter((p) => p.stock > 0 && p.stock <= (p.minStock || 3)).length;
-    const outOfStock = state.products.filter((p) => !isProductAvailable(p)).length;
+    const brandSelect = document.getElementById('adminBrandFilter');
+    const activeBrand = brandSelect ? (brandSelect.value || 'ALL') : 'ALL';
 
-    const whSummaryLine = whs.map((w) => {
-      const u = state.products.reduce((acc, p) => acc + ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0), 0);
-      return `${esc(w.shortName || w.name)}: <strong>${u}</strong>`;
-    }).join(' · ');
+    // Sync top brand scope pills & badge
+    document.querySelectorAll('[data-admin-brand-pill]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.adminBrandPill === activeBrand);
+    });
+    const scopeBadge = document.getElementById('adminBrandScopeBadge');
+    if (scopeBadge) {
+      if (activeBrand === 'CUBITT') {
+        scopeBadge.className = 'ownership-pill propio';
+        scopeBadge.textContent = 'Enfoque: Cubitt (Inventario Propio)';
+      } else if (activeBrand === 'MOMENTOP') {
+        scopeBadge.className = 'ownership-pill tercero';
+        scopeBadge.textContent = 'Enfoque: Momentop (Tercero / Consignación)';
+      } else {
+        scopeBadge.className = 'ownership-pill propio';
+        scopeBadge.textContent = 'Vista: Comparativo Independiente por Marca';
+      }
+    }
 
-    const whCostLine = whs.map((w) => {
-      const v = state.products.reduce((acc, p) => acc + ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0) * p.mayor, 0);
-      return `${esc(w.shortName || w.name)}: <strong class="tabular">${formatMoney(v)}</strong>`;
-    }).join(' · ');
+    // Independent Brand Valuation Cards (Cubitt Propio vs Momentop Tercero)
+    const brandValGrid = document.getElementById('adminBrandValuationGrid');
+    if (brandValGrid) {
+      const cubittStats = computeBrandValuationStats(state.products.filter((p) => p.brand === 'CUBITT'), whs);
+      const momentopStats = computeBrandValuationStats(state.products.filter((p) => p.brand === 'MOMENTOP'), whs);
 
-    const whPvpLine = whs.map((w) => {
-      const v = state.products.reduce((acc, p) => acc + ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0) * p.pvp, 0);
-      return `${esc(w.shortName || w.name)}: <strong class="tabular">${formatMoney(v)}</strong>`;
-    }).join(' · ');
+      const renderBrandCard = (brandCode, title, pillCls, pillText, stats) => {
+        const isActive = activeBrand === brandCode;
+        const activeCls = isActive ? (brandCode === 'CUBITT' ? 'active-cubitt' : 'active-momentop') : '';
+        const whLine = stats.whBreakdown.map((b) => `${esc(b.wh.shortName || b.wh.name)}: <strong>${b.units}</strong>`).join(' · ');
+        return `
+          <div class="brand-val-card ${activeCls}" onclick="selectAdminBrandScope('${isActive ? 'ALL' : brandCode}')" title="Clic para filtrar solo ${title}">
+            <div class="brand-val-top">
+              <div style="display:flex;align-items:center;gap:0.55rem;flex-wrap:wrap;">
+                <span class="brand-tag ${brandCode === 'MOMENTOP' ? 'momentop' : ''}">${esc(title)}</span>
+                <span class="ownership-pill ${pillCls}">${esc(pillText)}</span>
+              </div>
+              <div style="font-size:0.82rem;color:var(--text-secondary);font-weight:700;" class="tabular">
+                <strong style="color:var(--text-primary);font-size:0.95rem;">${stats.units.toLocaleString('es-VE')} uds</strong> · ${stats.skusWithStock}/${stats.skus} SKUs
+              </div>
+            </div>
+            <div class="brand-val-metrics">
+              <div class="brand-val-metric">
+                <div class="brand-val-metric-label">Precio Compra</div>
+                <div class="brand-val-metric-val tabular" style="color:var(--blue);">${formatMoney(stats.costVal)}</div>
+              </div>
+              <div class="brand-val-metric">
+                <div class="brand-val-metric-label">Precio Venta (PVP)</div>
+                <div class="brand-val-metric-val tabular" style="color:var(--bg-dark);">${formatMoney(stats.pvpVal)}</div>
+              </div>
+              <div class="brand-val-metric">
+                <div class="brand-val-metric-label">Ganancia Est.</div>
+                <div class="brand-val-metric-val tabular" style="color:var(--success);">+${formatMoney(stats.profit)}</div>
+                <div style="font-size:0.68rem;color:var(--text-secondary);font-weight:600;">Margen ${stats.marginPct.toFixed(1)}%</div>
+              </div>
+            </div>
+            <div class="brand-val-wh">
+              <span>${whLine}</span>
+              <span style="color:var(--accent-hover);font-weight:700;">${isActive ? '✓ Filtrado (clic para ver todas)' : 'Ver solo ' + title + ' →'}</span>
+            </div>
+          </div>
+        `;
+      };
+
+      brandValGrid.innerHTML =
+        renderBrandCard('CUBITT', 'CUBITT', 'propio', 'Inventario Propio', cubittStats) +
+        renderBrandCard('MOMENTOP', 'MOMENTOP', 'tercero', 'Tercero / Consignación', momentopStats);
+    }
+
+    // Scope the 5 detailed KPI cards to the active brand (or combined when ALL)
+    const scopedProducts = activeBrand === 'ALL'
+      ? state.products
+      : state.products.filter((p) => p.brand === activeBrand);
+    const kpi = computeBrandValuationStats(scopedProducts, whs);
+    const scopeLabel = activeBrand === 'CUBITT'
+      ? ' (Cubitt)'
+      : activeBrand === 'MOMENTOP'
+        ? ' (Momentop)'
+        : ' (Total)';
+
+    const whSummaryLine = kpi.whBreakdown.map((b) => `${esc(b.wh.shortName || b.wh.name)}: <strong>${b.units}</strong>`).join(' · ');
+    const whCostLine = kpi.whBreakdown.map((b) => `${esc(b.wh.shortName || b.wh.name)}: <strong class="tabular">${formatMoney(b.cost)}</strong>`).join(' · ');
+    const whPvpLine = kpi.whBreakdown.map((b) => `${esc(b.wh.shortName || b.wh.name)}: <strong class="tabular">${formatMoney(b.pvp)}</strong>`).join(' · ');
 
     document.getElementById('adminKpiGrid').innerHTML = `
       <div class="kpi-card">
-        <div class="kpi-label">Unidades en Stock</div>
-        <div class="kpi-value tabular" style="color:var(--accent-hover);">${totalUnits.toLocaleString('es-VE')} <span style="font-size:0.82rem;color:var(--text-muted);font-weight:600;">uds</span></div>
+        <div class="kpi-label">Unidades en Stock${scopeLabel}</div>
+        <div class="kpi-value tabular" style="color:var(--accent-hover);">${kpi.units.toLocaleString('es-VE')} <span style="font-size:0.82rem;color:var(--text-muted);font-weight:600;">uds</span></div>
         <div class="kpi-sub">${whSummaryLine}</div>
       </div>
       <div class="kpi-card kpi-buy">
-        <div class="kpi-label">Valorizado · Precio Compra</div>
-        <div class="kpi-value tabular" style="color:var(--blue);">${formatMoney(totalCostVal)}</div>
+        <div class="kpi-label">Valorizado · Compra${scopeLabel}</div>
+        <div class="kpi-value tabular" style="color:var(--blue);">${formatMoney(kpi.costVal)}</div>
         <div class="kpi-sub">${whCostLine}</div>
       </div>
       <div class="kpi-card kpi-sell">
-        <div class="kpi-label">Valorizado · Precio Venta</div>
-        <div class="kpi-value tabular" style="color:var(--text-primary);">${formatMoney(totalPvpVal)}</div>
+        <div class="kpi-label">Valorizado · Venta${scopeLabel}</div>
+        <div class="kpi-value tabular" style="color:var(--text-primary);">${formatMoney(kpi.pvpVal)}</div>
         <div class="kpi-sub">${whPvpLine}</div>
       </div>
       <div class="kpi-card kpi-profit">
-        <div class="kpi-label">Ganancia Proyectada</div>
-        <div class="kpi-value tabular" style="color:var(--success);">+${formatMoney(totalProfit)}</div>
-        <div class="kpi-sub">Margen: <strong>${marginPct.toFixed(1)}%</strong> · Retorno: <strong>+${roiPct.toFixed(0)}%</strong></div>
+        <div class="kpi-label">Ganancia Proyectada${scopeLabel}</div>
+        <div class="kpi-value tabular" style="color:var(--success);">+${formatMoney(kpi.profit)}</div>
+        <div class="kpi-sub">Margen: <strong>${kpi.marginPct.toFixed(1)}%</strong> · Retorno: <strong>+${kpi.roiPct.toFixed(0)}%</strong></div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">Catálogo y Alertas</div>
-        <div class="kpi-value tabular">${totalSkus} <span style="font-size:0.82rem;color:var(--text-muted);font-weight:600;">SKUs</span></div>
-        <div class="kpi-sub"><strong style="color:${lowStock > 0 ? 'var(--warning)' : 'var(--success)'};">${lowStock} bajos</strong> · ${outOfStock} agotados</div>
+        <div class="kpi-label">Catálogo y Alertas${scopeLabel}</div>
+        <div class="kpi-value tabular">${kpi.skus} <span style="font-size:0.82rem;color:var(--text-muted);font-weight:600;">SKUs</span></div>
+        <div class="kpi-sub"><strong style="color:${kpi.lowStock > 0 ? 'var(--warning)' : 'var(--success)'};">${kpi.lowStock} bajos</strong> · ${kpi.outOfStock} agotados</div>
       </div>
     `;
 
-    // Populate category dropdown preserving current selection
+    // Populate category dropdown scoped to active brand
     const catSelect = document.getElementById('adminCategoryFilter');
     const prevCat = catSelect.value || 'ALL';
-    const cats = [...new Set(state.products.map((p) => p.category))].sort();
+    const cats = [...new Set(scopedProducts.map((p) => p.category))].sort();
+    const resolvedCat = cats.includes(prevCat) ? prevCat : 'ALL';
     catSelect.innerHTML = `<option value="ALL">Todas las categorías (${cats.length})</option>` +
-      cats.map((c) => `<option value="${esc(c)}" ${c === prevCat ? 'selected' : ''}>${esc(c)}</option>`).join('');
+      cats.map((c) => `<option value="${esc(c)}" ${c === resolvedCat ? 'selected' : ''}>${esc(c)}</option>`).join('');
 
     // Filter products
     const q = (document.getElementById('adminSearchInput').value || '').trim().toLowerCase();
@@ -1994,25 +2084,36 @@
     if (prevTo && whs.some((w) => w.id === prevTo)) toSel.value = prevTo;
     else if (whs.length > 1) toSel.value = whs[1].id;
 
-    // Warehouse Summary cards
+    // Warehouse Summary cards (separated by Cubitt Propio vs Momentop Tercero)
     const summaryEl = document.getElementById('transferWarehouseSummary');
     summaryEl.innerHTML = whs.map((w) => {
-      const units = state.products.reduce((acc, p) => acc + ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0), 0);
-      const skus = state.products.filter((p) => ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0) > 0).length;
-      const costVal = state.products.reduce((acc, p) => acc + ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0) * p.mayor, 0);
-      const val = state.products.reduce((acc, p) => acc + ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0) * p.pvp, 0);
+      const calcWh = (list) => ({
+        units: list.reduce((acc, p) => acc + ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0), 0),
+        cost: list.reduce((acc, p) => acc + ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0) * p.mayor, 0),
+        pvp: list.reduce((acc, p) => acc + ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0) * p.pvp, 0)
+      });
+      const cub = calcWh(state.products.filter((p) => p.brand === 'CUBITT'));
+      const mom = calcWh(state.products.filter((p) => p.brand === 'MOMENTOP'));
       return `
-        <div style="display:flex;align-items:center;justify-content:space-between;padding:0.9rem 1rem;border:1px solid var(--border);border-radius:var(--radius-sm);background:#f8fafc;">
-          <div style="display:flex;align-items:center;gap:10px;">
-            <span style="width:12px;height:12px;border-radius:50%;background:${esc(w.color || '#0d9488')};"></span>
-            <div>
-              <div style="font-weight:700;font-size:0.92rem;">${esc(w.name)}</div>
-              <div style="font-size:0.76rem;color:var(--text-secondary);">${skus} productos · <strong>${units} uds</strong></div>
+        <div style="padding:0.9rem 1rem;border:1px solid var(--border);border-radius:var(--radius-sm);background:#f8fafc;display:flex;flex-direction:column;gap:0.55rem;">
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <div style="display:flex;align-items:center;gap:9px;">
+              <span style="width:11px;height:11px;border-radius:50%;background:${esc(w.color || '#0e9aa0')};"></span>
+              <span style="font-weight:700;font-size:0.94rem;">${esc(w.name)}</span>
             </div>
+            <span class="tabular" style="font-size:0.78rem;color:var(--text-secondary);font-weight:600;">Total: <strong>${cub.units + mom.units} uds</strong></span>
           </div>
-          <div style="text-align:right;">
-            <div class="tabular" style="font-size:0.8rem;color:var(--blue);font-weight:700;">Compra: ${formatMoney(costVal)}</div>
-            <div class="tabular" style="font-size:0.86rem;color:var(--accent-hover);font-weight:800;">Venta: ${formatMoney(val)}</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;font-size:0.76rem;">
+            <div style="background:#ffffff;border:1px solid var(--border);border-radius:8px;padding:0.5rem 0.65rem;">
+              <div style="font-weight:800;color:var(--bg-dark);margin-bottom:2px;">CUBITT (Propio) · ${cub.units} uds</div>
+              <div class="tabular" style="color:var(--blue);font-weight:700;">Compra: ${formatMoney(cub.cost)}</div>
+              <div class="tabular" style="color:var(--bg-dark);font-weight:700;">Venta: ${formatMoney(cub.pvp)}</div>
+            </div>
+            <div style="background:#ffffff;border:1px solid var(--border);border-radius:8px;padding:0.5rem 0.65rem;">
+              <div style="font-weight:800;color:var(--accent-hover);margin-bottom:2px;">MOMENTOP (Tercero) · ${mom.units} uds</div>
+              <div class="tabular" style="color:var(--blue);font-weight:700;">Compra: ${formatMoney(mom.cost)}</div>
+              <div class="tabular" style="color:var(--accent-hover);font-weight:700;">Venta: ${formatMoney(mom.pvp)}</div>
+            </div>
           </div>
         </div>
       `;
@@ -2404,10 +2505,39 @@
 
     if (window.XLSX) {
       const ws = window.XLSX.utils.json_to_sheet(rows);
+      const brands = [...new Set(state.products.map((p) => p.brand))].sort();
+      const summaryRows = brands.map((b) => {
+        const st = computeBrandValuationStats(state.products.filter((p) => p.brand === b), whs);
+        return {
+          Marca: b,
+          Tipo_Inventario: b === 'CUBITT' ? 'Propio' : (b === 'MOMENTOP' ? 'Tercero / Consignación' : 'Otro'),
+          SKUs_Totales: st.skus,
+          SKUs_Con_Stock: st.skusWithStock,
+          Unidades_Stock: st.units,
+          Valor_Compra_USD: Math.round(st.costVal * 100) / 100,
+          Valor_Venta_PVP_USD: Math.round(st.pvpVal * 100) / 100,
+          Ganancia_Proyectada_USD: Math.round(st.profit * 100) / 100,
+          Margen_Porcentaje: Number(st.marginPct.toFixed(1))
+        };
+      });
+      const totSt = computeBrandValuationStats(state.products, whs);
+      summaryRows.push({
+        Marca: 'TOTAL COMBINADO',
+        Tipo_Inventario: 'Todas las marcas',
+        SKUs_Totales: totSt.skus,
+        SKUs_Con_Stock: totSt.skusWithStock,
+        Unidades_Stock: totSt.units,
+        Valor_Compra_USD: Math.round(totSt.costVal * 100) / 100,
+        Valor_Venta_PVP_USD: Math.round(totSt.pvpVal * 100) / 100,
+        Ganancia_Proyectada_USD: Math.round(totSt.profit * 100) / 100,
+        Margen_Porcentaje: Number(totSt.marginPct.toFixed(1))
+      });
+      const wsSummary = window.XLSX.utils.json_to_sheet(summaryRows);
       const wb = window.XLSX.utils.book_new();
-      window.XLSX.utils.book_append_sheet(wb, ws, 'Inventario_Tempo');
+      window.XLSX.utils.book_append_sheet(wb, wsSummary, 'Resumen_Por_Marca');
+      window.XLSX.utils.book_append_sheet(wb, ws, 'Inventario_Detalle');
       window.XLSX.writeFile(wb, `tempo-inventario-${new Date().toISOString().slice(0, 10)}.xlsx`);
-      showToast('Inventario exportado a Excel (.xlsx)', 'success');
+      showToast('Excel exportado con resumen independiente por marca (.xlsx)', 'success');
     } else {
       const headers = Object.keys(rows[0] || {});
       const csv = [headers, ...rows.map((r) => headers.map((h) => r[h]))]

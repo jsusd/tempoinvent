@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="icon" type="image/svg+xml" href="images/tempo-icon.svg" />
-  <link rel="stylesheet" href="styles.css?v=20261214d" />
+  <link rel="stylesheet" href="styles.css?v=20261214e" />
   <!-- Supabase JS v2 (Sincronización en vivo) -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <!-- SheetJS (Exportación e importación Excel / CSV) -->
@@ -241,6 +241,18 @@
 
         <!-- ADMIN TAB 1: INVENTARIO Y STOCK -->
         <div id="adminTab-inventory">
+          <div class="brand-valuation-header">
+            <div style="display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;">
+              <h3 style="font-family: var(--font-display); font-size: 1rem; font-weight: 800; color: var(--bg-dark);">📊 Inventario Valorizado Independiente por Marca</h3>
+              <span id="adminBrandScopeBadge" class="ownership-pill propio">Vista: Todas las marcas</span>
+            </div>
+            <div class="brand-pills" role="group" aria-label="Cambiar marca en Admin">
+              <button type="button" class="pill-tab active" data-admin-brand-pill="ALL" onclick="selectAdminBrandScope('ALL')">Todas</button>
+              <button type="button" class="pill-tab" data-admin-brand-pill="CUBITT" onclick="selectAdminBrandScope('CUBITT')">Cubitt (Propio)</button>
+              <button type="button" class="pill-tab" data-admin-brand-pill="MOMENTOP" onclick="selectAdminBrandScope('MOMENTOP')">Momentop (Tercero)</button>
+            </div>
+          </div>
+          <div class="brand-valuation-grid" id="adminBrandValuationGrid"></div>
           <div class="kpi-grid" id="adminKpiGrid"></div>
 
           <div class="toolbar-card">
@@ -790,9 +802,9 @@
   <div class="toast-stack" id="toastStack"></div>
 
   <!-- Scripts -->
-  <script src="js/config.js?v=20261214d"></script>
-  <script src="data/products.js?v=20261214d"></script>
-  <script src="js/supabase-sync.js?v=20261214d"></script>
-  <script src="js/app.js?v=20261214d"></script>
+  <script src="js/config.js?v=20261214e"></script>
+  <script src="data/products.js?v=20261214e"></script>
+  <script src="js/supabase-sync.js?v=20261214e"></script>
+  <script src="js/app.js?v=20261214e"></script>
 </body>
 </html>
