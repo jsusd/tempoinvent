@@ -1,4 +1,4 @@
-// Tempo Inventario — Catálogo Base (375 SKUs: Cubitt + Momentop con fotos HD)
+// Tempo Inventario — Catálogo Base (376 SKUs: Cubitt + Momentop con fotos HD)
 window.TEMPO_INITIAL_PRODUCTS = [
     {
         "id":  5,
@@ -675,6 +675,37 @@ window.TEMPO_INITIAL_PRODUCTS = [
                        "https://cdn.shopify.com/s/files/1/0279/6424/4068/files/CT-COF1.webp?v=1762025750"
                    ],
         "notes":  ""
+    },
+    {
+        "id":  380,
+        "code":  "CT-COF2N",
+        "upc":  "",
+        "brand":  "CUBITT",
+        "description":  "Cubitt Coffee Mug Navy Blue",
+        "category":  "TERMO PARA CAFÉ",
+        "subCategory":  "",
+        "productLine":  "COFFEE MUG",
+        "model":  "COFFEE MUG 12 OZ",
+        "color":  "Navy Blue",
+        "colorFull":  "Navy Blue",
+        "status":  "AGOTADO",
+        "mayor":  14.99,
+        "pvp":  27,
+        "minStock":  3,
+        "stockByWarehouse":  {
+                                 "barquisimeto_trinitarias":  0,
+                                 "barquisimeto_tmania":  0,
+                                 "maracay_la_morita":  0
+                             },
+        "stock":  0,
+        "image":  "images/CT-COF2N.webp",
+        "images":  [
+                       "images/CT-COF2N.webp",
+                       "https://cdn.shopify.com/s/files/1/0279/6424/4068/files/CT-COF2N-2.webp",
+                       "https://cdn.shopify.com/s/files/1/0279/6424/4068/files/CT-COF2N-1.webp",
+                       "https://cdn.shopify.com/s/files/1/0279/6424/4068/files/CT-COF2N-3.webp"
+                   ],
+        "notes":  "Termo para café 12 oz (355 ml) con interior de cerámica, doble pared de acero inoxidable al vacío (18 h frío / 8 h caliente), tapa Press \u0026 Lift y base antideslizante."
     },
     {
         "id":  24,
