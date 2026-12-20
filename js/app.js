@@ -146,14 +146,15 @@
   }
 
   function isProductAvailable(p) {
-    return p.status === 'DISPONIBLE' || p.status === 'BAJO_PEDIDO' || p.stock > 0;
+    if (p.status === 'BAJO_PEDIDO') return true;
+    return p.stock > 0 && p.status !== 'AGOTADO';
   }
 
   function getProductStatusInfo(p) {
     if (p.status === 'BAJO_PEDIDO') {
       return { cls: 'pedido', label: 'Bajo pedido' };
     }
-    if (p.stock > 0) {
+    if (p.stock > 0 && p.status !== 'AGOTADO') {
       if (p.stock <= (p.minStock || 3)) {
         return { cls: 'bajo', label: state.mode === 'clientes' && !state.settings.clientShowStockQty ? 'Últimas uds' : `Bajo (${p.stock})` };
       }
@@ -162,12 +163,6 @@
         label: state.mode === 'clientes'
           ? (state.settings.clientShowStockQty ? `Disponible (${p.stock})` : 'Disponible')
           : `${p.stock} uds`
-      };
-    }
-    if (p.status === 'DISPONIBLE') {
-      return {
-        cls: 'disponible',
-        label: state.mode === 'clientes' ? 'Disponible' : 'Disponible (0 reg.)'
       };
     }
     return { cls: 'agotado', label: 'Agotado' };
@@ -710,15 +705,52 @@
     }
 
     syncUrlWithMode();
+    if (window.TempoSync && window.TempoSync.connected) {
+      pullFreshFromCloud(false);
+    }
+  };
+
+  window.handleManualRefresh = async function () {
+    const topBtn = document.getElementById('topRefreshBtn');
+    const admBtn = document.getElementById('adminRefreshBtn');
+    if (topBtn) topBtn.classList.add('spinning');
+    if (admBtn) admBtn.disabled = true;
+
+    try {
+      if (!window.TempoSync || !window.TempoSync.connected) {
+        if (window.TempoSync) window.TempoSync.init(handleRemoteSupabaseEvent);
+      }
+      if (!window.TempoSync || !window.TempoSync.connected) {
+        showToast('Modo local activo: conecta Supabase en Admin → Nube en Línea para sincronizar.', 'warning');
+        return;
+      }
+      // Flush any debounced writes first
+      if (writeDebounceTimers.size > 0) {
+        for (const [k, t] of writeDebounceTimers.entries()) {
+          clearTimeout(t);
+          writeDebounceTimers.delete(k);
+        }
+      }
+      if (pendingWrites.size > 0) {
+        await flushPendingWrites(false);
+      }
+      const ok = await pullFreshFromCloud(false);
+      if (ok) {
+        const totalUnits = state.products.reduce((s, p) => s + p.stock, 0);
+        const hhmm = new Date().toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit' });
+        showToast(`✅ Actualizado (${hhmm}) · ${totalUnits} uds en stock`, 'success');
+      } else {
+        showToast('⚠️ No se pudo actualizar desde Supabase. Revisa tu conexión.', 'warning');
+      }
+    } finally {
+      if (topBtn) topBtn.classList.remove('spinning');
+      if (admBtn) admBtn.disabled = false;
+    }
   };
 
   window.handleSyncPillClick = function () {
     if (window.TempoSync && window.TempoSync.connected) {
-      if (pendingWrites.size > 0) {
-        flushPendingWrites(true).then(() => pullFreshFromCloud(true));
-      } else {
-        pullFreshFromCloud(true);
-      }
+      window.handleManualRefresh();
       return;
     }
     setMode('admin');
@@ -1771,7 +1803,7 @@
             <td>
               <div class="stock-stepper">
                 <button type="button" onclick="inlineStepStock('${esc(p.code)}', '${esc(w.id)}', -1)">−</button>
-                <input type="number" min="0" class="tabular" value="${qty}" onchange="inlineSetStock('${esc(p.code)}', '${esc(w.id)}', this.value)" />
+                <input type="number" min="0" class="tabular" value="${qty}" oninput="inlineStockInputDraft('${esc(p.code)}', '${esc(w.id)}', this.value)" onchange="inlineSetStock('${esc(p.code)}', '${esc(w.id)}', this.value)" />
                 <button type="button" onclick="inlineStepStock('${esc(p.code)}', '${esc(w.id)}', 1)">+</button>
               </div>
             </td>
@@ -1812,6 +1844,9 @@
     renderAdminInventory();
   };
 
+  const writeDebounceTimers = new Map(); // codeKey -> timeoutId
+  const inputDraftTimers = new Map(); // codeKey::whId -> timeoutId
+
   function persistProductChange(p) {
     p.stock = computeTotalStock(p);
     p.updatedAt = new Date().toISOString();
@@ -1823,23 +1858,43 @@
     if (window.TempoSync && window.TempoSync.connected) {
       const snapshot = JSON.parse(JSON.stringify(p));
       pendingWrites.set(codeKey, snapshot);
-      inflightWritesCount++;
       updateSyncStatusUI();
 
-      window.TempoSync.upsertProduct(snapshot, 2).then((res) => {
-        inflightWritesCount = Math.max(0, inflightWritesCount - 1);
-        if (res.ok) {
-          if (pendingWrites.get(codeKey) === snapshot) {
-            pendingWrites.delete(codeKey);
+      // Debounce de 220 ms por SKU para serializar clics rápidos (- - - o + + +) y evitar que un envío anterior pise al último
+      if (writeDebounceTimers.has(codeKey)) {
+        clearTimeout(writeDebounceTimers.get(codeKey));
+      }
+      writeDebounceTimers.set(codeKey, setTimeout(() => {
+        writeDebounceTimers.delete(codeKey);
+        const latest = pendingWrites.get(codeKey);
+        if (!latest) return;
+        inflightWritesCount++;
+        updateSyncStatusUI();
+        window.TempoSync.upsertProduct(latest, 2).then((res) => {
+          inflightWritesCount = Math.max(0, inflightWritesCount - 1);
+          if (res.ok) {
+            if (pendingWrites.get(codeKey) === latest) {
+              pendingWrites.delete(codeKey);
+            }
+            updateSyncStatusUI();
+          } else {
+            updateSyncStatusUI();
+            showToast(`⚠️ Error guardando ${latest.code} en la nube: ${res.error || 'sin red'}. Se reintentará.`, 'error');
           }
-          updateSyncStatusUI();
-        } else {
-          updateSyncStatusUI();
-          showToast(`⚠️ Error guardando ${p.code} en la nube: ${res.error || 'sin red'}. Se reintentará.`, 'error');
-        }
-      });
+        });
+      }, 220));
     }
   }
+
+  window.inlineStockInputDraft = function (code, whId, rawVal) {
+    if (rawVal === '' || rawVal === null || rawVal === undefined) return;
+    const key = `${String(code).toUpperCase()}::${whId}`;
+    if (inputDraftTimers.has(key)) clearTimeout(inputDraftTimers.get(key));
+    inputDraftTimers.set(key, setTimeout(() => {
+      inputDraftTimers.delete(key);
+      window.inlineSetStock(code, whId, rawVal, true);
+    }, 450));
+  };
 
   window.inlineStepStock = function (code, whId, delta) {
     const p = findProduct(code);
@@ -1865,7 +1920,12 @@
     renderAdminInventory();
   };
 
-  window.inlineSetStock = function (code, whId, rawVal) {
+  window.inlineSetStock = function (code, whId, rawVal, silentRender = false) {
+    const draftKey = `${String(code).toUpperCase()}::${whId}`;
+    if (inputDraftTimers.has(draftKey)) {
+      clearTimeout(inputDraftTimers.get(draftKey));
+      inputDraftTimers.delete(draftKey);
+    }
     const p = findProduct(code);
     if (!p) return;
     const prev = (p.stockByWarehouse && p.stockByWarehouse[whId]) || 0;
@@ -1885,8 +1945,8 @@
       newStock: next,
       note: 'Edición directa en tabla'
     });
-    renderAdminInventory();
-    showToast(`Stock de ${p.code} actualizado (${next})`, 'success');
+    if (!silentRender) renderAdminInventory();
+    showToast(`Stock de ${p.code}: ${next} uds (${p.status})`, 'success');
   };
 
   window.inlineUpdatePrice = function (code, field, rawVal) {
@@ -2062,13 +2122,19 @@
 
     const images = state.editorPhotos.length > 0 ? [...state.editorPhotos] : ['images/placeholder.svg'];
 
+    const totalEditedStock = Object.values(stockByWarehouse).reduce((s, v) => s + (parseInt(v, 10) || 0), 0);
+    const chosenStatus = document.getElementById('editStatus').value;
+    const resolvedStatus = chosenStatus === 'BAJO_PEDIDO'
+      ? 'BAJO_PEDIDO'
+      : (totalEditedStock > 0 ? 'DISPONIBLE' : 'AGOTADO');
+
     const rawObj = {
       id: originalCode && findProduct(originalCode) ? findProduct(originalCode).id : Date.now(),
       code,
       brand: document.getElementById('editBrand').value,
       description: document.getElementById('editDescription').value.trim(),
       category: document.getElementById('editCategory').value.trim(),
-      status: document.getElementById('editStatus').value,
+      status: resolvedStatus,
       pvp: parseFloat(document.getElementById('editPvp').value) || 0,
       mayor: parseFloat(document.getElementById('editMayor').value) || 0,
       color: document.getElementById('editColor').value.trim(),
