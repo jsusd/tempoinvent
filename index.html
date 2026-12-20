@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="icon" type="image/svg+xml" href="images/tempo-icon.svg" />
-  <link rel="stylesheet" href="styles.css?v=20261214e" />
+  <link rel="stylesheet" href="styles.css?v=20261220" />
   <!-- Supabase JS v2 (Sincronización en vivo) -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <!-- SheetJS (Exportación e importación Excel / CSV) -->
@@ -50,6 +50,14 @@
         <button type="button" class="sync-pill local" id="syncStatusPill" onclick="handleSyncPillClick()" title="Estado de sincronización en la nube">
           <span class="sync-dot"></span>
           <span id="syncStatusLabel">Local</span>
+        </button>
+
+        <button type="button" class="icon-action-btn refresh-btn" id="topRefreshBtn" onclick="handleManualRefresh()" title="Actualizar inventario desde la nube ahora">
+          <svg class="refresh-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/>
+            <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+          </svg>
+          <span>Actualizar</span>
         </button>
 
         <button type="button" class="icon-action-btn" onclick="openShareModal()" title="Compartir enlaces de catálogo">
@@ -233,7 +241,8 @@
             <button type="button" class="admin-tab-btn" data-admintab="settings" onclick="switchAdminTab('settings')">🏬 Almacenes y Ajustes</button>
             <button type="button" class="admin-tab-btn" data-admintab="cloud" onclick="switchAdminTab('cloud')">☁️ Nube en Línea</button>
           </div>
-          <div style="display: flex; gap: 0.5rem; align-items: center;">
+          <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
+            <button type="button" class="btn btn-outline btn-sm" id="adminRefreshBtn" onclick="handleManualRefresh()" title="Sincronizar cambios desde Supabase">🔄 Actualizar</button>
             <button type="button" class="btn btn-accent btn-sm" onclick="openProductEditor()">+ Nuevo Producto</button>
             <button type="button" class="btn btn-outline btn-sm" onclick="handleAdminLogout()" title="Bloquear panel admin">🔒 Salir</button>
           </div>
@@ -802,9 +811,9 @@
   <div class="toast-stack" id="toastStack"></div>
 
   <!-- Scripts -->
-  <script src="js/config.js?v=20261214e"></script>
-  <script src="data/products.js?v=20261214e"></script>
-  <script src="js/supabase-sync.js?v=20261214e"></script>
-  <script src="js/app.js?v=20261214e"></script>
+  <script src="js/config.js?v=20261220"></script>
+  <script src="data/products.js?v=20261220"></script>
+  <script src="js/supabase-sync.js?v=20261220"></script>
+  <script src="js/app.js?v=20261220"></script>
 </body>
 </html>

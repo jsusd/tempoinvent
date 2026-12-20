@@ -275,6 +275,15 @@ img {
   background: rgba(255, 255, 255, 0.18);
 }
 
+.refresh-btn.spinning .refresh-icon {
+  animation: tempoSpin 0.75s linear infinite;
+}
+
+@keyframes tempoSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
 .cart-btn {
   background: var(--accent);
   border-color: transparent;
