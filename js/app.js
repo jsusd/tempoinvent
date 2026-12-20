@@ -440,10 +440,52 @@
   }
 
   // ==========================================================================
-  // SUPABASE REAL-TIME INTEGRATION
+  // SUPABASE REAL-TIME INTEGRATION (CON COLA DE ESCRITURA + REINTENTOS)
   // ==========================================================================
+  const pendingWrites = new Map(); // codeUpper -> product snapshot
+  const recentLocalEdits = new Map(); // codeUpper -> timestamp ms
+  let inflightWritesCount = 0;
+
+  function isUserEditingField() {
+    const el = document.activeElement;
+    if (!el) return false;
+    const tag = (el.tagName || '').toUpperCase();
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+  }
+
+  async function flushPendingWrites(showSuccessToast = false) {
+    if (!window.TempoSync || !window.TempoSync.connected || pendingWrites.size === 0) return true;
+    const entries = [...pendingWrites.entries()];
+    let allOk = true;
+    for (const [codeKey, prod] of entries) {
+      inflightWritesCount++;
+      updateSyncStatusUI();
+      const res = await window.TempoSync.upsertProduct(prod, 2);
+      inflightWritesCount = Math.max(0, inflightWritesCount - 1);
+      if (res.ok) {
+        // Only remove if no newer local edit replaced it while in flight
+        if (pendingWrites.get(codeKey) === prod) {
+          pendingWrites.delete(codeKey);
+        }
+      } else {
+        allOk = false;
+      }
+    }
+    updateSyncStatusUI();
+    if (allOk && showSuccessToast && entries.length > 0) {
+      showToast(`☁️ ${entries.length} cambio(s) sincronizados en la nube`, 'success');
+    }
+    return allOk;
+  }
+
   async function pullFreshFromCloud(showFeedback = false) {
     if (!window.TempoSync || !window.TempoSync.connected || window.TempoSync.syncing) return false;
+    // 1) Siempre enviar primero cualquier cambio local pendiente antes de descargar
+    if (pendingWrites.size > 0) {
+      await flushPendingWrites(false);
+    }
+    if (inflightWritesCount > 0) return false;
+
     const res = await window.TempoSync.pullAll();
     if (res.ok) {
       if (res.settings && typeof res.settings === 'object') {
@@ -451,7 +493,19 @@
         saveSettingsLocal();
       }
       if (Array.isArray(res.products) && res.products.length > 0) {
-        state.products = res.products.map(normalizeProduct);
+        const now = Date.now();
+        const localByCode = new Map(state.products.map((p) => [p.code.toUpperCase(), p]));
+        const remoteList = res.products.map((rp) => {
+          const norm = normalizeProduct(rp);
+          const key = norm.code.toUpperCase();
+          // Nunca sobreescribir un producto que tiene un guardado pendiente o fue editado hace < 5s
+          const recentTs = recentLocalEdits.get(key) || 0;
+          if (pendingWrites.has(key) || (now - recentTs < 5000)) {
+            return localByCode.get(key) || norm;
+          }
+          return norm;
+        });
+        state.products = remoteList;
         mergeOfficialCatalogUpdates();
         sortProductsInPlace();
         saveProductsLocal();
@@ -461,12 +515,17 @@
         saveMovementsLocal();
       }
       applyBranding();
-      renderCurrentView();
+      // Evitar perder el foco del teclado si el admin está escribiendo en un input
+      if (!isUserEditingField() || showFeedback) {
+        renderCurrentView();
+      }
       updateSyncStatusUI();
       if (showFeedback) {
         showToast(`🔄 Inventario actualizado en vivo (${state.products.length} SKUs)`, 'success');
       }
       return true;
+    } else if (showFeedback) {
+      showToast(`⚠️ Error sincronizando con la nube: ${res.error || 'sin conexión'}`, 'warning');
     }
     return false;
   }
@@ -478,20 +537,33 @@
     if (ok) {
       await pullFreshFromCloud(false);
 
-      // En teléfonos (iOS/Android) los WebSockets se pausan en segundo plano:
-      // refrescar automáticamente al volver a la pestaña y cada 30 s.
+      // En teléfonos (iOS/Android) los WebSockets se pausan en segundo plano o bfcache:
+      // refrescar automáticamente al volver, recuperar red, enfocar y periódicamente.
       if (!window._tempoCloudListenersBound) {
         window._tempoCloudListenersBound = true;
-        document.addEventListener('visibilitychange', () => {
+        const triggerSync = () => {
           if (!document.hidden && window.TempoSync && window.TempoSync.connected) {
             pullFreshFromCloud(false);
+          }
+        };
+        document.addEventListener('visibilitychange', triggerSync);
+        window.addEventListener('focus', triggerSync);
+        window.addEventListener('pageshow', triggerSync);
+        window.addEventListener('online', () => {
+          if (window.TempoSync && window.TempoSync.connected) {
+            flushPendingWrites(true).then(() => pullFreshFromCloud(false));
           }
         });
         setInterval(() => {
-          if (!document.hidden && window.TempoSync && window.TempoSync.connected) {
+          if (document.hidden || !window.TempoSync || !window.TempoSync.connected) return;
+          if (pendingWrites.size > 0) {
+            flushPendingWrites(false);
+            return;
+          }
+          if (!isUserEditingField()) {
             pullFreshFromCloud(false);
           }
-        }, 30000);
+        }, 10000);
       }
     }
   }
@@ -504,16 +576,21 @@
     if (table === 'products' && payload) {
       if (payload.eventType === 'DELETE' && payload.old && payload.old.code) {
         const delCode = String(payload.old.code).toUpperCase();
-        state.products = state.products.filter((p) => p.code.toUpperCase() !== delCode);
+        if (!pendingWrites.has(delCode)) {
+          state.products = state.products.filter((p) => p.code.toUpperCase() !== delCode);
+        }
       } else if (payload.new && payload.new.code) {
         const updated = normalizeProduct(window.TempoSync.fromDbProduct(payload.new));
-        const idx = state.products.findIndex((p) => p.code.toUpperCase() === updated.code.toUpperCase());
+        const key = updated.code.toUpperCase();
+        const recentTs = recentLocalEdits.get(key) || 0;
+        if (pendingWrites.has(key) || (Date.now() - recentTs < 3000)) return;
+        const idx = state.products.findIndex((p) => p.code.toUpperCase() === key);
         if (idx >= 0) state.products[idx] = updated;
         else state.products.push(updated);
       }
       sortProductsInPlace();
       saveProductsLocal();
-      renderCurrentView();
+      if (!isUserEditingField()) renderCurrentView();
     } else if (table === 'movements' && payload && payload.new) {
       const mov = window.TempoSync.fromDbMovement(payload.new);
       if (!state.movements.some((m) => m.id === mov.id)) {
@@ -525,7 +602,7 @@
       state.settings = { ...CFG.DEFAULT_SETTINGS, ...payload.new.data };
       saveSettingsLocal();
       applyBranding();
-      renderCurrentView();
+      if (!isUserEditingField()) renderCurrentView();
     }
   }
 
@@ -536,15 +613,26 @@
     const isLive = window.TempoSync && window.TempoSync.connected;
 
     if (pill && label) {
-      pill.classList.toggle('live', Boolean(isLive));
-      pill.classList.toggle('local', !isLive);
-      label.textContent = isLive ? 'En Vivo' : 'Local';
+      pill.classList.toggle('live', Boolean(isLive && pendingWrites.size === 0));
+      pill.classList.toggle('local', !isLive || pendingWrites.size > 0);
+      if (!isLive) {
+        label.textContent = 'Local';
+      } else if (inflightWritesCount > 0) {
+        label.textContent = 'Guardando...';
+      } else if (pendingWrites.size > 0) {
+        label.textContent = `Pendiente (${pendingWrites.size})`;
+      } else {
+        label.textContent = 'En Vivo ↻';
+      }
     }
     if (banner) {
       if (isLive) {
+        const lastErrNote = window.TempoSync.lastError
+          ? `<div style="margin-top:6px;color:var(--danger);font-size:0.78rem;">Último aviso: ${esc(window.TempoSync.lastError)}</div>`
+          : '';
         banner.style.background = 'var(--success-soft)';
         banner.style.borderColor = '#a7f3d0';
-        banner.innerHTML = `<strong>🟢 Conectado en Tiempo Real a Supabase:</strong> Cualquier cambio en productos, precios o stock se sincroniza automáticamente con clientes y vendedores.`;
+        banner.innerHTML = `<strong>🟢 Conectado en Tiempo Real a Supabase:</strong> Cualquier cambio en productos, precios o stock se sincroniza automáticamente con clientes, vendedores y otros dispositivos (refresco automático cada 10 s + al volver a la pestaña).${lastErrNote}`;
       } else {
         banner.style.background = 'var(--warning-soft)';
         banner.style.borderColor = '#fde68a';
@@ -625,8 +713,12 @@
   };
 
   window.handleSyncPillClick = function () {
-    if (window.TempoSync && window.TempoSync.connected && state.mode !== 'admin') {
-      pullFreshFromCloud(true);
+    if (window.TempoSync && window.TempoSync.connected) {
+      if (pendingWrites.size > 0) {
+        flushPendingWrites(true).then(() => pullFreshFromCloud(true));
+      } else {
+        pullFreshFromCloud(true);
+      }
       return;
     }
     setMode('admin');
@@ -1724,8 +1816,28 @@
     p.stock = computeTotalStock(p);
     p.updatedAt = new Date().toISOString();
     saveProductsLocal();
+
+    const codeKey = p.code.toUpperCase();
+    recentLocalEdits.set(codeKey, Date.now());
+
     if (window.TempoSync && window.TempoSync.connected) {
-      window.TempoSync.upsertProduct(p);
+      const snapshot = JSON.parse(JSON.stringify(p));
+      pendingWrites.set(codeKey, snapshot);
+      inflightWritesCount++;
+      updateSyncStatusUI();
+
+      window.TempoSync.upsertProduct(snapshot, 2).then((res) => {
+        inflightWritesCount = Math.max(0, inflightWritesCount - 1);
+        if (res.ok) {
+          if (pendingWrites.get(codeKey) === snapshot) {
+            pendingWrites.delete(codeKey);
+          }
+          updateSyncStatusUI();
+        } else {
+          updateSyncStatusUI();
+          showToast(`⚠️ Error guardando ${p.code} en la nube: ${res.error || 'sin red'}. Se reintentará.`, 'error');
+        }
+      });
     }
   }
 

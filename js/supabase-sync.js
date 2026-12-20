@@ -7,8 +7,10 @@
     client: null,
     channel: null,
     connected: false,
+    realtimeSubscribed: false,
     syncing: false,
     lastSyncAt: null,
+    lastError: null,
     onRemoteChange: null,
 
     normalizeUrl(rawUrl) {
@@ -67,15 +69,20 @@
 
       try {
         this.client = window.supabase.createClient(url, anonKey, {
-          auth: { persistSession: false }
+          auth: { persistSession: false },
+          global: {
+            fetch: (input, init = {}) => fetch(input, { ...init, cache: 'no-store' })
+          }
         });
         this.connected = true;
+        this.realtimeSubscribed = false;
         this.subscribeRealtime();
         return true;
       } catch (err) {
         console.error('[TempoSync] Error inicializando cliente Supabase:', err);
         this.client = null;
         this.connected = false;
+        this.realtimeSubscribed = false;
         return false;
       }
     },
@@ -89,6 +96,7 @@
         }
       }
       this.channel = null;
+      this.realtimeSubscribed = false;
     },
 
     subscribeRealtime() {
@@ -96,7 +104,7 @@
       this.disconnectRealtime();
 
       this.channel = this.client
-        .channel('tempo-inventory-live')
+        .channel('tempo-inventory-live-' + Math.random().toString(36).slice(2, 7))
         .on('postgres_changes', { event: '*', schema: 'public', table: 'tempo_products' }, (payload) => {
           if (typeof this.onRemoteChange === 'function') {
             this.onRemoteChange('products', payload);
@@ -113,11 +121,12 @@
           }
         })
         .subscribe((status) => {
+          this.realtimeSubscribed = status === 'SUBSCRIBED';
           if (status === 'SUBSCRIBED') {
             this.connected = true;
-            if (typeof this.onRemoteChange === 'function') {
-              this.onRemoteChange('status', { connected: true });
-            }
+          }
+          if (typeof this.onRemoteChange === 'function') {
+            this.onRemoteChange('status', { connected: this.connected, realtime: this.realtimeSubscribed });
           }
         });
     },
@@ -253,7 +262,7 @@
       this.syncing = true;
       try {
         const [prodRes, movRes, setRes] = await Promise.all([
-          this.client.from('tempo_products').select('*').order('code', { ascending: true }),
+          this.client.from('tempo_products').select('*').order('code', { ascending: true }).range(0, 1999),
           this.client.from('tempo_movements').select('*').order('created_at', { ascending: false }).limit(500),
           this.client.from('tempo_settings').select('*').eq('id', 'default').maybeSingle()
         ]);
@@ -269,11 +278,13 @@
           : null;
 
         this.lastSyncAt = new Date().toISOString();
+        this.lastError = null;
         localStorage.setItem(window.TEMPO_CONFIG.STORAGE_KEYS.LAST_SYNC, this.lastSyncAt);
         return { ok: true, products, movements, settings };
       } catch (err) {
+        this.lastError = err.message || String(err);
         console.error('[TempoSync] Error descargando de Supabase:', err);
-        return { ok: false, error: err.message || String(err) };
+        return { ok: false, error: this.lastError };
       } finally {
         this.syncing = false;
       }
@@ -310,21 +321,30 @@
       }
     },
 
-    async upsertProduct(product) {
-      if (!this.client) return { ok: false, offline: true };
-      try {
-        const row = this.toDbProduct(product);
-        const { error } = await this.client
-          .from('tempo_products')
-          .upsert([row], { onConflict: 'code' });
-        if (error) throw error;
-        this.lastSyncAt = new Date().toISOString();
-        localStorage.setItem(window.TEMPO_CONFIG.STORAGE_KEYS.LAST_SYNC, this.lastSyncAt);
-        return { ok: true };
-      } catch (err) {
-        console.error('[TempoSync] Error guardando producto:', err);
-        return { ok: false, error: err.message || String(err) };
+    async upsertProduct(product, retries = 2) {
+      if (!this.client) return { ok: false, offline: true, error: 'Sin conexión a Supabase' };
+      const row = this.toDbProduct(product);
+      let lastErr = null;
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        try {
+          const { error } = await this.client
+            .from('tempo_products')
+            .upsert([row], { onConflict: 'code' });
+          if (error) throw error;
+          this.lastSyncAt = new Date().toISOString();
+          this.lastError = null;
+          localStorage.setItem(window.TEMPO_CONFIG.STORAGE_KEYS.LAST_SYNC, this.lastSyncAt);
+          return { ok: true };
+        } catch (err) {
+          lastErr = err;
+          if (attempt < retries) {
+            await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+          }
+        }
       }
+      this.lastError = lastErr?.message || String(lastErr);
+      console.error('[TempoSync] Error guardando producto:', lastErr);
+      return { ok: false, error: this.lastError };
     },
 
     async deleteProduct(code) {
