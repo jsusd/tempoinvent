@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="icon" type="image/svg+xml" href="images/tempo-icon.svg" />
-  <link rel="stylesheet" href="styles.css?v=20261220" />
+  <link rel="stylesheet" href="styles.css?v=20261224" />
   <!-- Supabase JS v2 (Sincronización en vivo) -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <!-- SheetJS (Exportación e importación Excel / CSV) -->
@@ -237,11 +237,16 @@
           <div class="admin-tabs">
             <button type="button" class="admin-tab-btn active" data-admintab="inventory" onclick="switchAdminTab('inventory')">📦 Inventario y Stock</button>
             <button type="button" class="admin-tab-btn" data-admintab="transfers" onclick="switchAdminTab('transfers')">🔄 Traslados</button>
-            <button type="button" class="admin-tab-btn" data-admintab="kardex" onclick="switchAdminTab('kardex')">📋 Kardex</button>
+            <button type="button" class="admin-tab-btn" data-admintab="kardex" onclick="switchAdminTab('kardex')">📋 Kardex y Trazabilidad</button>
             <button type="button" class="admin-tab-btn" data-admintab="settings" onclick="switchAdminTab('settings')">🏬 Almacenes y Ajustes</button>
             <button type="button" class="admin-tab-btn" data-admintab="cloud" onclick="switchAdminTab('cloud')">☁️ Nube en Línea</button>
           </div>
-          <div style="display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
+          <div style="display: flex; gap: 0.45rem; align-items: center; flex-wrap: wrap;">
+            <button type="button" class="operator-pill" id="adminOperatorPill" onclick="promptChangeOperator()" title="Cambiar tu nombre de operador para trazabilidad">
+              <span>👤</span>
+              <span id="adminOperatorName">Operador</span>
+            </button>
+            <button type="button" class="btn btn-primary btn-sm" onclick="openQuickAdjustModal()" title="Registrar salida, venta, préstamo, pago o entrada con respaldo">📝 Registrar Movimiento</button>
             <button type="button" class="btn btn-outline btn-sm" id="adminRefreshBtn" onclick="handleManualRefresh()" title="Sincronizar cambios desde Supabase">🔄 Actualizar</button>
             <button type="button" class="btn btn-accent btn-sm" onclick="openProductEditor()">+ Nuevo Producto</button>
             <button type="button" class="btn btn-outline btn-sm" onclick="handleAdminLogout()" title="Bloquear panel admin">🔒 Salir</button>
@@ -369,24 +374,51 @@
           </div>
         </div>
 
-        <!-- ADMIN TAB 3: KARDEX / MOVIMIENTOS -->
+        <!-- ADMIN TAB 3: KARDEX / TRAZABILIDAD DE MOVIMIENTOS -->
         <div id="adminTab-kardex" class="hidden">
+          <div class="kpi-grid" id="kardexKpiGrid" style="grid-template-columns: repeat(4, minmax(0, 1fr));"></div>
+
           <div class="toolbar-card">
             <div class="toolbar-row">
               <div class="search-box">
                 <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
                   <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
                 </svg>
-                <input type="text" id="kardexSearchInput" class="search-input" placeholder="Buscar por SKU, producto, responsable o nota..." oninput="renderKardexTable()" />
+                <input type="text" id="kardexSearchInput" class="search-input" placeholder="Buscar por SKU, producto, cliente, referencia, responsable o nota..." oninput="renderKardexTable()" />
               </div>
               <select id="kardexTypeFilter" class="select-control" onchange="renderKardexTable()">
                 <option value="ALL">Todos los tipos</option>
-                <option value="ENTRADA">Entradas</option>
-                <option value="SALIDA">Salidas</option>
-                <option value="TRASLADO">Traslados</option>
-                <option value="AJUSTE">Ajustes</option>
+                <option value="SALIDA">➖ Salidas</option>
+                <option value="ENTRADA">➕ Entradas</option>
+                <option value="TRASLADO">🔄 Traslados</option>
+                <option value="AJUSTE">🎯 Ajustes</option>
               </select>
-              <button type="button" class="btn btn-outline btn-sm" onclick="exportKardexCsv()">📤 Exportar Kardex CSV</button>
+              <select id="kardexReasonFilter" class="select-control" onchange="renderKardexTable()">
+                <option value="ALL">Todos los motivos</option>
+                <option value="Venta">🛍️ Venta</option>
+                <option value="Préstamo de mercancía">🤝 Préstamo</option>
+                <option value="Pago con mercancía">💳 Pago</option>
+                <option value="Garantía / Cambio">🎁 Garantía / Cambio</option>
+                <option value="Uso interno / Muestra">📦 Uso interno</option>
+                <option value="Compra / Reposición">📥 Compra / Reposición</option>
+                <option value="Devolución de préstamo">↩️ Dev. préstamo</option>
+                <option value="Devolución de cliente">🔄 Dev. cliente</option>
+                <option value="Conteo físico">📋 Conteo físico</option>
+                <option value="Anulación / Reverso">↩️ Anulación</option>
+              </select>
+              <select id="kardexDateFilter" class="select-control" onchange="renderKardexTable()">
+                <option value="ALL">Todas las fechas</option>
+                <option value="TODAY">Hoy</option>
+                <option value="WEEK">Últimos 7 días</option>
+                <option value="MONTH">Últimos 30 días</option>
+              </select>
+            </div>
+            <div class="toolbar-row" style="justify-content: space-between; border-top: 1px solid #f1f5f9; padding-top: 0.65rem;">
+              <div class="results-meta" id="kardexResultsMeta">0 movimientos</div>
+              <div style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
+                <button type="button" class="btn btn-primary btn-sm" onclick="openQuickAdjustModal()">📝 Registrar Movimiento</button>
+                <button type="button" class="btn btn-outline btn-sm" onclick="exportKardexCsv()">📤 Exportar Kardex CSV</button>
+              </div>
             </div>
           </div>
 
@@ -395,13 +427,14 @@
               <table class="data-table">
                 <thead>
                   <tr>
-                    <th>Fecha</th>
-                    <th>Tipo</th>
+                    <th>Fecha y Hora</th>
+                    <th>Tipo / Motivo</th>
                     <th>Producto</th>
                     <th>Almacén</th>
-                    <th>Cant.</th>
-                    <th>Stock Ant → Nuevo</th>
-                    <th>Responsable / Nota</th>
+                    <th>Cant. / Stock</th>
+                    <th>Respaldo (Cliente · Ref · Nota)</th>
+                    <th>Responsable</th>
+                    <th>Acción</th>
                   </tr>
                 </thead>
                 <tbody id="kardexTableBody"></tbody>
@@ -680,45 +713,87 @@
   </div>
 
   <!-- ======================================================================
-       MODAL 3: AJUSTE RÁPIDO DE STOCK (ENTRADA / SALIDA / AJUSTE)
+       MODAL 3: REGISTRAR MOVIMIENTO DE INVENTARIO (CON TRAZABILIDAD Y ANTI-DUPLICADOS)
        ====================================================================== -->
   <div class="modal-backdrop hidden" id="quickAdjustModal" onclick="if(event.target===this) closeQuickAdjustModal()">
-    <div class="modal-box modal-sm">
+    <div class="modal-box" style="max-width: 640px;">
       <div class="modal-header">
-        <h3>Ajuste Rápido de Stock</h3>
+        <div>
+          <h3>📝 Registrar Movimiento de Inventario</h3>
+          <div style="font-size: 0.74rem; color: var(--text-secondary);">Verifica stock en vivo y detecta duplicados entre usuarios automáticamente</div>
+        </div>
         <button type="button" class="modal-close" onclick="closeQuickAdjustModal()" aria-label="Cerrar">✕</button>
       </div>
       <form onsubmit="handleConfirmQuickAdjust(event)">
         <div class="modal-body">
           <input type="hidden" id="adjustProductCode" />
-          <div id="adjustProductHeader" style="display: flex; align-items: center; gap: 0.75rem; margin-bottom: 1rem; padding: 0.75rem; background: var(--bg-page); border-radius: var(--radius-sm);"></div>
+          <input type="hidden" id="adjustType" value="SALIDA" />
+          <input type="hidden" id="adjustReason" value="Venta" />
+
+          <!-- Selector de Producto (cuando se abre desde botón general o para cambiar producto) -->
+          <div id="adjustProductPickerWrap" class="form-group" style="margin-bottom: 0.85rem;">
+            <label class="form-label" for="adjustProductSearch">Producto (busca por SKU o nombre)</label>
+            <input type="text" id="adjustProductSearch" class="form-control" list="adjustProductDatalist" placeholder="Ej: CTBPK-9E, CTHR-4, Coffee Mug..." oninput="handleAdjustProductSearchInput(this.value)" autocomplete="off" />
+            <datalist id="adjustProductDatalist"></datalist>
+          </div>
+
+          <!-- Tarjeta de Producto Seleccionado + Stock en Vivo -->
+          <div id="adjustProductHeader" class="hidden" style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.9rem; padding: 0.75rem; background: var(--bg-page); border: 1px solid var(--border); border-radius: var(--radius-sm);"></div>
+
+          <!-- Tipo de Movimiento (Pills rápidas) -->
+          <div class="mov-type-pills" role="group" aria-label="Tipo de movimiento">
+            <button type="button" class="mov-type-btn active-salida" data-movtype="SALIDA" onclick="setAdjustMovementType('SALIDA')">➖ Salida</button>
+            <button type="button" class="mov-type-btn" data-movtype="ENTRADA" onclick="setAdjustMovementType('ENTRADA')">➕ Entrada</button>
+            <button type="button" class="mov-type-btn" data-movtype="AJUSTE" onclick="setAdjustMovementType('AJUSTE')">🎯 Ajuste Exacto</button>
+          </div>
+
+          <!-- Motivo / Concepto (1 clic) -->
+          <div class="form-group" style="margin-bottom: 0.9rem;">
+            <label class="form-label">Motivo / Respaldo *</label>
+            <div class="reason-chips" id="adjustReasonChips"></div>
+          </div>
 
           <div class="form-grid">
-            <div class="form-group full">
-              <label class="form-label" for="adjustWarehouse">Almacén</label>
+            <div class="form-group">
+              <label class="form-label" for="adjustWarehouse">Almacén / Sede *</label>
               <select id="adjustWarehouse" class="form-control" required></select>
             </div>
             <div class="form-group">
-              <label class="form-label" for="adjustType">Tipo de Movimiento</label>
-              <select id="adjustType" class="form-control" required>
-                <option value="ENTRADA">➕ Entrada (Sumar)</option>
-                <option value="SALIDA">➖ Salida (Restar)</option>
-                <option value="AJUSTE">🎯 Fijar Stock Exacto</option>
-              </select>
+              <label class="form-label" for="adjustQty" id="adjustQtyLabel">Cantidad *</label>
+              <input type="number" id="adjustQty" class="form-control" min="1" value="1" required />
             </div>
             <div class="form-group">
-              <label class="form-label" for="adjustQty">Cantidad</label>
-              <input type="number" id="adjustQty" class="form-control" min="0" value="1" required />
+              <label class="form-label" for="adjustActor">Quién registra (Responsable) *</label>
+              <input type="text" id="adjustActor" class="form-control" placeholder="Tu nombre (ej: Enyer, María...)" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="adjustDateTime">Fecha y Hora del Movimiento *</label>
+              <input type="datetime-local" id="adjustDateTime" class="form-control" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="adjustCounterparty" id="adjustCounterpartyLabel">Cliente / Beneficiario / Destino</label>
+              <input type="text" id="adjustCounterparty" class="form-control" placeholder="Ej: Juan Pérez, Tienda T-Mania, Proveedor..." />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="adjustReference">N° Referencia / Factura (anti-duplicado)</label>
+              <input type="text" id="adjustReference" class="form-control" placeholder="Ej: FAC-1042, ZELLE-8821, PREST-04" />
             </div>
             <div class="form-group full">
-              <label class="form-label" for="adjustNote">Motivo / Referencia</label>
-              <input type="text" id="adjustNote" class="form-control" placeholder="Ej: Compra factura #1024, venta directa, conteo físico..." />
+              <label class="form-label" for="adjustNote">Observación / Respaldo adicional</label>
+              <input type="text" id="adjustNote" class="form-control" placeholder="Ej: Entregado por motorizado, préstamo acordado hasta el viernes, pago de comisión..." />
             </div>
           </div>
+
+          <!-- Alerta Anti-Duplicados en Vivo -->
+          <div id="movDuplicateAlert" class="duplicate-alert-box hidden"></div>
+
+          <!-- Actividad Reciente del Producto (para evitar que 2 personas lo registren doble) -->
+          <div id="adjustRecentFeed" class="recent-mov-feed hidden"></div>
         </div>
-        <div class="modal-footer">
+        <div class="modal-footer" style="flex-wrap: wrap;">
           <button type="button" class="btn btn-outline" onclick="closeQuickAdjustModal()">Cancelar</button>
-          <button type="submit" class="btn btn-accent">Aplicar Movimiento</button>
+          <button type="button" class="btn btn-outline" id="btnSaveAndAnother" onclick="submitQuickAdjustWithMode(true)">Guardar y Registrar Otro</button>
+          <button type="submit" class="btn btn-accent" id="btnConfirmQuickAdjust">Confirmar Movimiento</button>
         </div>
       </form>
     </div>
@@ -811,9 +886,9 @@
   <div class="toast-stack" id="toastStack"></div>
 
   <!-- Scripts -->
-  <script src="js/config.js?v=20261220"></script>
-  <script src="data/products.js?v=20261220"></script>
-  <script src="js/supabase-sync.js?v=20261220"></script>
-  <script src="js/app.js?v=20261220"></script>
+  <script src="js/config.js?v=20261224"></script>
+  <script src="data/products.js?v=20261224"></script>
+  <script src="js/supabase-sync.js?v=20261224"></script>
+  <script src="js/app.js?v=20261224"></script>
 </body>
 </html>
