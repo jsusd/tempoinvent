@@ -362,19 +362,77 @@
       }
     },
 
-    async insertMovement(movement) {
+    async fetchProductByCode(code) {
       if (!this.client) return { ok: false, offline: true };
       try {
-        const row = this.toDbMovement(movement);
-        const { error } = await this.client
-          .from('tempo_movements')
-          .upsert([row], { onConflict: 'id' });
+        const cleanCode = String(code || '').trim();
+        const { data, error } = await this.client
+          .from('tempo_products')
+          .select('*')
+          .ilike('code', cleanCode)
+          .limit(1)
+          .maybeSingle();
         if (error) throw error;
-        return { ok: true };
+        return { ok: true, product: data ? this.fromDbProduct(data) : null };
       } catch (err) {
-        console.warn('[TempoSync] Error registrando movimiento:', err);
+        console.warn('[TempoSync] Error consultando producto en vivo:', err);
         return { ok: false, error: err.message || String(err) };
       }
+    },
+
+    async fetchRecentMovementsForProduct(code, limit = 25) {
+      if (!this.client) return { ok: false, offline: true, movements: [] };
+      try {
+        const cleanCode = String(code || '').trim();
+        const { data, error } = await this.client
+          .from('tempo_movements')
+          .select('*')
+          .ilike('product_code', cleanCode)
+          .order('created_at', { ascending: false })
+          .limit(limit);
+        if (error) throw error;
+        return { ok: true, movements: (data || []).map((r) => this.fromDbMovement(r)) };
+      } catch (err) {
+        console.warn('[TempoSync] Error consultando movimientos recientes:', err);
+        return { ok: false, error: err.message || String(err), movements: [] };
+      }
+    },
+
+    async fetchLatestMovements(limit = 12) {
+      if (!this.client) return { ok: false, offline: true, movements: [] };
+      try {
+        const { data, error } = await this.client
+          .from('tempo_movements')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(limit);
+        if (error) throw error;
+        return { ok: true, movements: (data || []).map((r) => this.fromDbMovement(r)) };
+      } catch (err) {
+        return { ok: false, error: err.message || String(err), movements: [] };
+      }
+    },
+
+    async insertMovement(movement, retries = 2) {
+      if (!this.client) return { ok: false, offline: true };
+      const row = this.toDbMovement(movement);
+      let lastErr = null;
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        try {
+          const { error } = await this.client
+            .from('tempo_movements')
+            .upsert([row], { onConflict: 'id' });
+          if (error) throw error;
+          return { ok: true };
+        } catch (err) {
+          lastErr = err;
+          if (attempt < retries) {
+            await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+          }
+        }
+      }
+      console.warn('[TempoSync] Error registrando movimiento:', lastErr);
+      return { ok: false, error: lastErr?.message || String(lastErr) };
     },
 
     async saveSettings(settings) {

@@ -424,7 +424,7 @@
       prevStock: Number(mov.prevStock || 0),
       newStock: Number(mov.newStock || 0),
       note: mov.note || '',
-      actor: mov.actor || 'Admin'
+      actor: mov.actor || getOperatorName()
     };
     state.movements.unshift(entry);
     saveMovementsLocal();
@@ -1558,6 +1558,7 @@
     document.getElementById('adminLockScreen').classList.toggle('hidden', state.adminUnlocked);
     document.getElementById('adminWorkspace').classList.toggle('hidden', !state.adminUnlocked);
     if (state.adminUnlocked) {
+      updateOperatorPillUI();
       renderActiveAdminTab();
     }
   }
@@ -1812,7 +1813,7 @@
         <td class="tabular" style="font-weight:800;font-size:0.92rem;color:${p.stock > 0 ? 'var(--success)' : 'var(--text-muted)'};">${p.stock}</td>
         <td>
           <div style="display:flex;gap:4px;">
-            <button type="button" class="btn btn-outline btn-xs" onclick="openQuickAdjustModal('${esc(p.code)}')" title="Entrada / Salida">±</button>
+            <button type="button" class="btn btn-primary btn-xs" onclick="openQuickAdjustModal('${esc(p.code)}')" title="Registrar movimiento (venta, préstamo, pago, entrada)">📝</button>
             <button type="button" class="btn btn-outline btn-xs" onclick="openProductEditor('${esc(p.code)}')" title="Editar producto y fotos">✏️</button>
             <button type="button" class="btn btn-danger btn-xs" onclick="deleteProductAdmin('${esc(p.code)}')" title="Eliminar">🗑️</button>
           </div>
@@ -2179,70 +2180,571 @@
   };
 
   // ==========================================================================
-  // QUICK STOCK ADJUST MODAL
+  // OPERADOR ACTIVO & METADATA ESTRUCTURADA DE MOVIMIENTOS (TRAZABILIDAD)
   // ==========================================================================
-  window.openQuickAdjustModal = function (code) {
-    const p = findProduct(code);
-    if (!p) return;
-    document.getElementById('adjustProductCode').value = p.code;
-    document.getElementById('adjustProductHeader').innerHTML = `
-      <img src="${esc(p.image)}" class="table-thumb" alt="${esc(p.description)}" onerror="this.src='images/placeholder.svg'" />
-      <div>
-        <div style="font-weight:700;font-size:0.9rem;">${esc(p.description)}</div>
-        <div style="font-size:0.78rem;color:var(--text-secondary);">${esc(p.code)} · Stock total actual: <strong>${p.stock}</strong></div>
-      </div>
-    `;
-    const whSel = document.getElementById('adjustWarehouse');
-    whSel.innerHTML = getActiveWarehouses().map((w) => {
-      const q = (p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0;
-      return `<option value="${esc(w.id)}">${esc(w.name)} (actual: ${q})</option>`;
-    }).join('');
-    document.getElementById('adjustQty').value = 1;
-    document.getElementById('adjustNote').value = '';
-    document.getElementById('quickAdjustModal').classList.remove('hidden');
+  const OPERATOR_STORAGE_KEY = 'tempo_inv_operator_name_v1';
+  const MOVEMENT_REASONS = {
+    SALIDA: [
+      { value: 'Venta', label: '🛍️ Venta' },
+      { value: 'Préstamo de mercancía', label: '🤝 Préstamo' },
+      { value: 'Pago con mercancía', label: '💳 Pago' },
+      { value: 'Garantía / Cambio', label: '🎁 Garantía / Cambio' },
+      { value: 'Uso interno / Muestra', label: '📦 Uso interno' },
+      { value: 'Otro', label: '✏️ Otro' }
+    ],
+    ENTRADA: [
+      { value: 'Compra / Reposición', label: '📥 Compra / Reposición' },
+      { value: 'Devolución de préstamo', label: '↩️ Dev. préstamo' },
+      { value: 'Devolución de cliente', label: '🔄 Dev. cliente' },
+      { value: 'Otro', label: '✏️ Otro' }
+    ],
+    AJUSTE: [
+      { value: 'Conteo físico', label: '📋 Conteo físico' },
+      { value: 'Corrección de error', label: '🔧 Corrección' },
+      { value: 'Otro', label: '✏️ Otro' }
+    ]
   };
 
+  function getOperatorName() {
+    return (localStorage.getItem(OPERATOR_STORAGE_KEY) || '').trim() || 'Admin';
+  }
+
+  function setOperatorName(name) {
+    const clean = String(name || '').trim();
+    if (clean) localStorage.setItem(OPERATOR_STORAGE_KEY, clean);
+    updateOperatorPillUI();
+  }
+
+  function updateOperatorPillUI() {
+    const el = document.getElementById('adminOperatorName');
+    if (el) el.textContent = getOperatorName();
+  }
+
+  window.promptChangeOperator = function () {
+    const current = getOperatorName();
+    const entered = prompt('¿Cuál es tu nombre? (Quedará guardado en cada movimiento de inventario para trazabilidad del equipo):', current === 'Admin' ? '' : current);
+    if (entered !== null && entered.trim()) {
+      setOperatorName(entered.trim());
+      showToast(`Operador activo: ${entered.trim()}`, 'success');
+    }
+  };
+
+  function encodeMovementNote({ reason, counterparty, reference, details }) {
+    const parts = [];
+    if (reason) parts.push(`Motivo: ${reason}`);
+    if (counterparty) parts.push(`Destino: ${counterparty}`);
+    if (reference) parts.push(`Ref: ${reference}`);
+    const meta = parts.length > 0 ? `[${parts.join(' | ')}]` : '';
+    const cleanDetails = String(details || '').trim();
+    return meta && cleanDetails ? `${meta} ${cleanDetails}` : (meta || cleanDetails);
+  }
+
+  function parseMovementMeta(rawNote) {
+    const text = String(rawNote || '').trim();
+    const out = { reason: '', counterparty: '', reference: '', details: text };
+    const m = text.match(/^\[([^\]]+)\]\s*(.*)$/);
+    if (!m) return out;
+    const pairs = m[1].split('|').map((s) => s.trim());
+    pairs.forEach((pair) => {
+      const idx = pair.indexOf(':');
+      if (idx < 0) return;
+      const k = pair.slice(0, idx).trim().toLowerCase();
+      const v = pair.slice(idx + 1).trim();
+      if (k === 'motivo') out.reason = v;
+      else if (k === 'destino' || k === 'cliente') out.counterparty = v;
+      else if (k === 'ref' || k === 'referencia') out.reference = v;
+    });
+    out.details = (m[2] || '').trim();
+    return out;
+  }
+
+  function toLocalDateTimeInputValue(date = new Date()) {
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+
+  function timeAgoEs(iso) {
+    const ms = Date.now() - new Date(iso).getTime();
+    if (isNaN(ms) || ms < 0) return 'ahora';
+    const min = Math.floor(ms / 60000);
+    if (min < 1) return 'hace segundos';
+    if (min < 60) return `hace ${min} min`;
+    const hrs = Math.floor(min / 60);
+    if (hrs < 24) return `hace ${hrs} h`;
+    return formatDate(iso);
+  }
+
+  // ==========================================================================
+  // MODAL REGISTRAR MOVIMIENTO (CON STOCK EN VIVO + PROTECCIÓN ANTI-DUPLICADOS)
+  // ==========================================================================
+  let adjustSubmitting = false;
+  let adjustKeepOpenAfterSave = false;
+  let adjustPendingOverride = null; // Stores validated payload awaiting explicit duplicate override
+
+  window.openQuickAdjustModal = function (code = null) {
+    adjustPendingOverride = null;
+    adjustKeepOpenAfterSave = false;
+    hideDuplicateAlert();
+
+    // Populate datalist for product search
+    const dl = document.getElementById('adjustProductDatalist');
+    if (dl) {
+      dl.innerHTML = state.products.map((p) => `<option value="${esc(p.code)} — ${esc(p.description)}"></option>`).join('');
+    }
+
+    const searchInput = document.getElementById('adjustProductSearch');
+    const pickerWrap = document.getElementById('adjustProductPickerWrap');
+    const headerBox = document.getElementById('adjustProductHeader');
+
+    document.getElementById('adjustDateTime').value = toLocalDateTimeInputValue(new Date());
+    document.getElementById('adjustActor').value = getOperatorName() === 'Admin' ? '' : getOperatorName();
+    document.getElementById('adjustQty').value = 1;
+    document.getElementById('adjustCounterparty').value = '';
+    document.getElementById('adjustReference').value = '';
+    document.getElementById('adjustNote').value = '';
+
+    setAdjustMovementType('SALIDA');
+
+    if (code) {
+      const p = findProduct(code);
+      if (p) {
+        if (searchInput) searchInput.value = `${p.code} — ${p.description}`;
+        if (pickerWrap) pickerWrap.classList.add('hidden');
+        selectAdjustProduct(p);
+      }
+    } else {
+      document.getElementById('adjustProductCode').value = '';
+      if (searchInput) searchInput.value = '';
+      if (pickerWrap) pickerWrap.classList.remove('hidden');
+      if (headerBox) headerBox.classList.add('hidden');
+      populateAdjustWarehouses(null);
+      loadAdjustRecentFeed(null);
+    }
+
+    document.getElementById('quickAdjustModal').classList.remove('hidden');
+    if (!code && searchInput) setTimeout(() => searchInput.focus(), 60);
+  };
+
+  function selectAdjustProduct(p) {
+    if (!p) return;
+    document.getElementById('adjustProductCode').value = p.code;
+    const headerBox = document.getElementById('adjustProductHeader');
+    headerBox.classList.remove('hidden');
+    headerBox.innerHTML = `
+      <div style="display:flex;align-items:center;gap:0.75rem;min-width:0;">
+        <img src="${esc(p.image)}" class="table-thumb" alt="${esc(p.description)}" onerror="this.src='images/placeholder.svg'" />
+        <div style="min-width:0;">
+          <div style="font-weight:700;font-size:0.9rem;line-height:1.25;">${esc(p.description)}</div>
+          <div style="font-size:0.76rem;color:var(--text-secondary);" id="adjustLiveStockLine">
+            <span class="card-sku">${esc(p.code)}</span> · Stock total: <strong>${p.stock}</strong>
+          </div>
+        </div>
+      </div>
+      <button type="button" class="btn btn-outline btn-xs" onclick="unlockAdjustProductPicker()">Cambiar</button>
+    `;
+    populateAdjustWarehouses(p);
+    loadAdjustRecentFeed(p.code);
+
+    // Consultar stock fresquísimo en vivo desde Supabase para que nadie trabaje con datos viejos
+    if (window.TempoSync && window.TempoSync.connected) {
+      window.TempoSync.fetchProductByCode(p.code).then((res) => {
+        if (res.ok && res.product && document.getElementById('adjustProductCode').value.toUpperCase() === p.code.toUpperCase()) {
+          const fresh = normalizeProduct(res.product);
+          const idx = state.products.findIndex((x) => x.code.toUpperCase() === fresh.code.toUpperCase());
+          if (idx >= 0) state.products[idx] = fresh;
+          const liveLine = document.getElementById('adjustLiveStockLine');
+          if (liveLine) {
+            liveLine.innerHTML = `<span class="card-sku">${esc(fresh.code)}</span> · Stock en vivo: <strong style="color:var(--success);">${fresh.stock} uds</strong>`;
+          }
+          populateAdjustWarehouses(fresh);
+        }
+      });
+    }
+  }
+
+  window.unlockAdjustProductPicker = function () {
+    const pickerWrap = document.getElementById('adjustProductPickerWrap');
+    const searchInput = document.getElementById('adjustProductSearch');
+    if (pickerWrap) pickerWrap.classList.remove('hidden');
+    if (searchInput) {
+      searchInput.select();
+      searchInput.focus();
+    }
+  };
+
+  window.handleAdjustProductSearchInput = function (rawVal) {
+    hideDuplicateAlert();
+    const raw = String(rawVal || '').trim();
+    if (!raw) return;
+    const codePart = raw.split('—')[0].trim();
+    const found = findProduct(codePart) || state.products.find((p) => p.description.toLowerCase() === raw.toLowerCase());
+    if (found) {
+      selectAdjustProduct(found);
+    }
+  };
+
+  function populateAdjustWarehouses(p) {
+    const whSel = document.getElementById('adjustWarehouse');
+    if (!whSel) return;
+    const prevVal = whSel.value;
+    const whs = getActiveWarehouses();
+    whSel.innerHTML = whs.map((w) => {
+      const q = p && p.stockByWarehouse ? (p.stockByWarehouse[w.id] || 0) : 0;
+      return `<option value="${esc(w.id)}">${esc(w.name)}${p ? ` (stock: ${q})` : ''}</option>`;
+    }).join('');
+    if (prevVal && whs.some((w) => w.id === prevVal)) {
+      whSel.value = prevVal;
+    } else if (p) {
+      const whWithStock = whs.find((w) => ((p.stockByWarehouse && p.stockByWarehouse[w.id]) || 0) > 0);
+      if (whWithStock) whSel.value = whWithStock.id;
+    }
+  }
+
+  window.setAdjustMovementType = function (type) {
+    hideDuplicateAlert();
+    document.getElementById('adjustType').value = type;
+    document.querySelectorAll('.mov-type-btn').forEach((btn) => {
+      btn.classList.remove('active-salida', 'active-entrada', 'active-ajuste');
+      if (btn.dataset.movtype === type) {
+        btn.classList.add(type === 'SALIDA' ? 'active-salida' : (type === 'ENTRADA' ? 'active-entrada' : 'active-ajuste'));
+      }
+    });
+
+    const qtyInput = document.getElementById('adjustQty');
+    const qtyLabel = document.getElementById('adjustQtyLabel');
+    const cpLabel = document.getElementById('adjustCounterpartyLabel');
+    if (type === 'AJUSTE') {
+      qtyInput.min = '0';
+      qtyLabel.textContent = 'Nuevo Stock Exacto *';
+      cpLabel.textContent = 'Área / Motivo del Conteo';
+    } else {
+      qtyInput.min = '1';
+      if (Number(qtyInput.value) < 1) qtyInput.value = 1;
+      qtyLabel.textContent = type === 'SALIDA' ? 'Cantidad que Sale *' : 'Cantidad que Entra *';
+      cpLabel.textContent = type === 'SALIDA' ? 'Cliente / Beneficiario / Destino' : 'Proveedor / Quien Devuelve';
+    }
+
+    const reasons = MOVEMENT_REASONS[type] || MOVEMENT_REASONS.SALIDA;
+    const defaultReason = reasons[0].value;
+    document.getElementById('adjustReason').value = defaultReason;
+    renderAdjustReasonChips(type, defaultReason);
+  };
+
+  function renderAdjustReasonChips(type, activeReason) {
+    const wrap = document.getElementById('adjustReasonChips');
+    const reasons = MOVEMENT_REASONS[type] || MOVEMENT_REASONS.SALIDA;
+    wrap.innerHTML = reasons.map((r) => `
+      <button type="button" class="reason-chip ${r.value === activeReason ? 'active' : ''}" onclick="setAdjustReason('${esc(r.value)}')">
+        ${esc(r.label)}
+      </button>
+    `).join('');
+  }
+
+  window.setAdjustReason = function (reasonVal) {
+    hideDuplicateAlert();
+    document.getElementById('adjustReason').value = reasonVal;
+    const type = document.getElementById('adjustType').value;
+    renderAdjustReasonChips(type, reasonVal);
+  };
+
+  async function loadAdjustRecentFeed(code) {
+    const feedEl = document.getElementById('adjustRecentFeed');
+    if (!feedEl) return;
+    let list = [];
+    if (window.TempoSync && window.TempoSync.connected) {
+      const res = code
+        ? await window.TempoSync.fetchRecentMovementsForProduct(code, 5)
+        : await window.TempoSync.fetchLatestMovements(5);
+      if (res.ok && Array.isArray(res.movements)) list = res.movements;
+    }
+    if (list.length === 0) {
+      list = (code
+        ? state.movements.filter((m) => m.productCode.toUpperCase() === code.toUpperCase())
+        : state.movements
+      ).slice(0, 5);
+    }
+
+    if (list.length === 0) {
+      feedEl.classList.add('hidden');
+      return;
+    }
+
+    feedEl.classList.remove('hidden');
+    feedEl.innerHTML = `
+      <div style="font-weight:700;color:var(--bg-dark);margin-bottom:0.35rem;display:flex;justify-content:space-between;">
+        <span>🕒 ${code ? 'Últimos movimientos de ' + esc(code) : 'Actividad reciente del equipo'}</span>
+        <span style="font-weight:500;color:var(--text-muted);">Verifica antes de duplicar</span>
+      </div>
+      ${list.map((m) => {
+        const meta = parseMovementMeta(m.note);
+        const icon = m.type === 'SALIDA' ? '➖' : (m.type === 'ENTRADA' ? '➕' : (m.type === 'TRASLADO' ? '🔄' : '🎯'));
+        const summary = [meta.reason, meta.counterparty, meta.reference ? `Ref: ${meta.reference}` : ''].filter(Boolean).join(' · ');
+        return `
+          <div class="recent-mov-item">
+            <div style="min-width:0;">
+              <strong>${icon} ${esc(m.type)} ${m.quantity}</strong> · ${esc(m.productCode)}
+              ${summary ? `<span style="color:var(--text-secondary);">(${esc(summary)})</span>` : ''}
+            </div>
+            <div style="white-space:nowrap;color:var(--text-muted);">
+              <strong>${esc(m.actor || 'Admin')}</strong> · ${esc(timeAgoEs(m.createdAt))}
+            </div>
+          </div>
+        `;
+      }).join('')}
+    `;
+  }
+
+  function hideDuplicateAlert() {
+    adjustPendingOverride = null;
+    const box = document.getElementById('movDuplicateAlert');
+    if (box) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+    }
+  }
+
+  function detectPotentialDuplicate(recentList, draft) {
+    const nowMs = Date.now();
+    const draftRef = normalizeSearchText(draft.reference).trim();
+    const draftCode = draft.code.toUpperCase();
+    const draftWh = draft.whId;
+
+    for (const m of recentList) {
+      if (String(m.productCode || '').toUpperCase() !== draftCode) continue;
+      if (m.type !== draft.type) continue;
+      const meta = parseMovementMeta(m.note);
+
+      // 1) Coincidencia EXACTA de N° Referencia / Factura para el mismo SKU y tipo (en cualquier momento)
+      if (draftRef && meta.reference && normalizeSearchText(meta.reference).trim() === draftRef) {
+        return {
+          level: 'exact',
+          existing: m,
+          meta,
+          message: `La referencia <strong>${esc(draft.reference)}</strong> ya fue registrada para <strong>${esc(draft.code)}</strong> por <strong>${esc(m.actor || 'otro usuario')}</strong> (${esc(timeAgoEs(m.createdAt))}).`
+        };
+      }
+
+      // 2) Mismo producto + mismo tipo + mismo almacén en los últimos 15 minutos
+      const ageMin = (nowMs - new Date(m.createdAt).getTime()) / 60000;
+      const mWh = m.type === 'SALIDA' ? m.warehouseFrom : m.warehouseTo;
+      if (ageMin >= -2 && ageMin <= 15 && (!mWh || mWh === draftWh)) {
+        const sameQty = Number(m.quantity) === Number(draft.qty);
+        const sameReason = meta.reason && normalizeSearchText(meta.reason) === normalizeSearchText(draft.reason);
+        const sameClient = draft.counterparty && meta.counterparty && normalizeSearchText(meta.counterparty) === normalizeSearchText(draft.counterparty);
+        if (sameQty || sameReason || sameClient) {
+          return {
+            level: 'recent',
+            existing: m,
+            meta,
+            message: `<strong>${esc(m.actor || 'Un miembro del equipo')}</strong> ya registró una <strong>${esc(m.type)}</strong> de <strong>${m.quantity} × ${esc(draft.code)}</strong> (${esc(meta.reason || 'sin motivo')}${meta.counterparty ? ' · ' + esc(meta.counterparty) : ''}) <strong>${esc(timeAgoEs(m.createdAt))}</strong>.`
+          };
+        }
+      }
+    }
+    return null;
+  }
+
   window.closeQuickAdjustModal = function () {
+    hideDuplicateAlert();
     document.getElementById('quickAdjustModal').classList.add('hidden');
   };
 
-  window.handleConfirmQuickAdjust = function (e) {
+  window.submitQuickAdjustWithMode = function (keepOpen) {
+    adjustKeepOpenAfterSave = Boolean(keepOpen);
+    const form = document.querySelector('#quickAdjustModal form');
+    if (form) form.requestSubmit();
+  };
+
+  window.confirmDuplicateOverride = function () {
+    if (!adjustPendingOverride) return;
+    const payload = adjustPendingOverride;
+    hideDuplicateAlert();
+    executeVerifiedMovement(payload, true);
+  };
+
+  window.handleConfirmQuickAdjust = async function (e) {
     e.preventDefault();
-    const code = document.getElementById('adjustProductCode').value;
+    if (adjustSubmitting) return;
+
+    const code = (document.getElementById('adjustProductCode').value || '').trim();
+    if (!code) {
+      showToast('Selecciona un producto de la lista primero.', 'warning');
+      return;
+    }
     const whId = document.getElementById('adjustWarehouse').value;
     const type = document.getElementById('adjustType').value;
+    const reason = document.getElementById('adjustReason').value || 'Otro';
     const qty = Math.max(0, parseInt(document.getElementById('adjustQty').value, 10) || 0);
-    const note = document.getElementById('adjustNote').value.trim();
+    const actor = (document.getElementById('adjustActor').value || '').trim();
+    const dateTimeVal = document.getElementById('adjustDateTime').value;
+    const counterparty = (document.getElementById('adjustCounterparty').value || '').trim();
+    const reference = (document.getElementById('adjustReference').value || '').trim();
+    const details = (document.getElementById('adjustNote').value || '').trim();
 
-    const p = findProduct(code);
-    if (!p) return;
-    const prev = (p.stockByWarehouse && p.stockByWarehouse[whId]) || 0;
-    let next = prev;
-    if (type === 'ENTRADA') next = prev + qty;
-    else if (type === 'SALIDA') next = Math.max(0, prev - qty);
-    else next = qty;
+    if (!actor) {
+      showToast('Indica tu nombre en "Quién registra" para la trazabilidad.', 'warning');
+      document.getElementById('adjustActor').focus();
+      return;
+    }
+    if (type !== 'AJUSTE' && qty <= 0) {
+      showToast('La cantidad debe ser mayor a 0.', 'warning');
+      return;
+    }
 
-    p.stockByWarehouse[whId] = next;
-    const total = computeTotalStock(p);
-    p.status = total > 0 ? 'DISPONIBLE' : 'AGOTADO';
-    persistProductChange(p);
+    // Recordar el nombre del operador en este dispositivo
+    setOperatorName(actor);
 
-    recordMovement({
+    const payload = {
+      code,
+      whId,
       type,
-      productCode: p.code,
-      productName: p.description,
-      warehouseFrom: type === 'SALIDA' ? whId : '',
-      warehouseTo: type !== 'SALIDA' ? whId : '',
-      quantity: type === 'AJUSTE' ? Math.abs(next - prev) : qty,
-      prevStock: prev,
-      newStock: next,
-      note: note || `Movimiento ${type.toLowerCase()}`
-    });
+      reason,
+      qty,
+      actor,
+      movementIso: dateTimeVal ? new Date(dateTimeVal).toISOString() : new Date().toISOString(),
+      counterparty,
+      reference,
+      details,
+      keepOpen: adjustKeepOpenAfterSave
+    };
+    adjustKeepOpenAfterSave = false;
 
-    closeQuickAdjustModal();
-    renderAdminInventory();
-    showToast(`Stock de ${p.code} actualizado en ${getWarehouseById(whId).shortName}: ${next} uds`, 'success');
+    await executeVerifiedMovement(payload, false);
   };
+
+  async function executeVerifiedMovement(draft, skipDuplicateCheck = false) {
+    if (adjustSubmitting) return;
+    adjustSubmitting = true;
+    const btnMain = document.getElementById('btnConfirmQuickAdjust');
+    const btnAnother = document.getElementById('btnSaveAndAnother');
+    if (btnMain) { btnMain.disabled = true; btnMain.textContent = 'Verificando en vivo...'; }
+    if (btnAnother) btnAnother.disabled = true;
+
+    try {
+      // 1) Consultar movimientos recientes EN VIVO en Supabase para bloquear salidas/entradas dobles entre usuarios
+      let recentMovs = state.movements.filter((m) => m.productCode.toUpperCase() === draft.code.toUpperCase()).slice(0, 25);
+      if (window.TempoSync && window.TempoSync.connected) {
+        const movRes = await window.TempoSync.fetchRecentMovementsForProduct(draft.code, 25);
+        if (movRes.ok && Array.isArray(movRes.movements)) {
+          recentMovs = movRes.movements;
+        }
+      }
+
+      if (!skipDuplicateCheck) {
+        const dup = detectPotentialDuplicate(recentMovs, draft);
+        if (dup) {
+          adjustPendingOverride = draft;
+          const box = document.getElementById('movDuplicateAlert');
+          box.className = `duplicate-alert-box ${dup.level === 'exact' ? 'is-exact' : ''}`;
+          box.classList.remove('hidden');
+          box.innerHTML = `
+            <div style="font-weight:800;margin-bottom:4px;">🚨 ${dup.level === 'exact' ? 'Referencia duplicada detectada' : 'Posible doble registro detectado'}</div>
+            <div style="margin-bottom:0.65rem;">${dup.message}</div>
+            <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+              <button type="button" class="btn btn-primary btn-xs" onclick="closeQuickAdjustModal()">Cancelar (evitar duplicado)</button>
+              <button type="button" class="btn btn-outline btn-xs" onclick="confirmDuplicateOverride()">Sí, es otro movimiento distinto</button>
+            </div>
+          `;
+          box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          return;
+        }
+      }
+
+      // 2) Leer el stock MÁS RECIENTE EN VIVO desde Supabase antes de sumar/restar (evita que 2 usuarios se pisen el conteo)
+      let p = findProduct(draft.code);
+      if (!p) {
+        showToast('Producto no encontrado.', 'error');
+        return;
+      }
+
+      if (window.TempoSync && window.TempoSync.connected) {
+        const liveRes = await window.TempoSync.fetchProductByCode(draft.code);
+        if (liveRes.ok && liveRes.product) {
+          const fresh = normalizeProduct(liveRes.product);
+          const idx = state.products.findIndex((x) => x.code.toUpperCase() === fresh.code.toUpperCase());
+          if (idx >= 0) state.products[idx] = fresh;
+          p = fresh;
+        }
+      }
+
+      const prev = (p.stockByWarehouse && p.stockByWarehouse[draft.whId]) || 0;
+      if (draft.type === 'SALIDA' && prev < draft.qty) {
+        populateAdjustWarehouses(p);
+        showToast(`⚠️ Stock insuficiente en vivo en ${getWarehouseById(draft.whId).shortName}: solo quedan ${prev} uds.`, 'error');
+        return;
+      }
+
+      let next = prev;
+      if (draft.type === 'ENTRADA') next = prev + draft.qty;
+      else if (draft.type === 'SALIDA') next = Math.max(0, prev - draft.qty);
+      else next = draft.qty;
+
+      p.stockByWarehouse[draft.whId] = next;
+      p.stock = computeTotalStock(p);
+      p.status = p.stock > 0 ? 'DISPONIBLE' : 'AGOTADO';
+      p.updatedAt = new Date().toISOString();
+      saveProductsLocal();
+
+      const encodedNote = encodeMovementNote({
+        reason: draft.reason,
+        counterparty: draft.counterparty,
+        reference: draft.reference,
+        details: draft.details
+      });
+
+      const movEntry = {
+        id: 'MOV-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6).toUpperCase(),
+        createdAt: draft.movementIso || new Date().toISOString(),
+        type: draft.type,
+        productCode: p.code,
+        productName: p.description,
+        warehouseFrom: draft.type === 'SALIDA' ? draft.whId : '',
+        warehouseTo: draft.type !== 'SALIDA' ? draft.whId : '',
+        quantity: draft.type === 'AJUSTE' ? Math.abs(next - prev) : draft.qty,
+        prevStock: prev,
+        newStock: next,
+        note: encodedNote || draft.reason,
+        actor: draft.actor
+      };
+
+      state.movements.unshift(movEntry);
+      saveMovementsLocal();
+
+      // 3) Guardar inmediatamente en Supabase (esperando confirmación real)
+      const codeKey = p.code.toUpperCase();
+      recentLocalEdits.set(codeKey, Date.now());
+      if (window.TempoSync && window.TempoSync.connected) {
+        const [prodSave, movSave] = await Promise.all([
+          window.TempoSync.upsertProduct(p, 2),
+          window.TempoSync.insertMovement(movEntry, 2)
+        ]);
+        if (!prodSave.ok || !movSave.ok) {
+          pendingWrites.set(codeKey, JSON.parse(JSON.stringify(p)));
+          showToast(`⚠️ Guardado local, pero falló sincronizar en nube: ${prodSave.error || movSave.error}`, 'warning');
+        }
+      }
+
+      renderActiveAdminTab();
+      showToast(`✅ ${draft.type} registrada (${draft.reason}): ${p.code} ${prev} → ${next} uds`, 'success');
+
+      if (draft.keepOpen) {
+        document.getElementById('adjustProductCode').value = '';
+        document.getElementById('adjustProductSearch').value = '';
+        document.getElementById('adjustProductPickerWrap').classList.remove('hidden');
+        document.getElementById('adjustProductHeader').classList.add('hidden');
+        document.getElementById('adjustQty').value = 1;
+        document.getElementById('adjustDateTime').value = toLocalDateTimeInputValue(new Date());
+        document.getElementById('adjustProductSearch').focus();
+        loadAdjustRecentFeed(null);
+      } else {
+        closeQuickAdjustModal();
+      }
+    } finally {
+      adjustSubmitting = false;
+      if (btnMain) { btnMain.disabled = false; btnMain.textContent = 'Confirmar Movimiento'; }
+      if (btnAnother) btnAnother.disabled = false;
+    }
+  }
 
   // ==========================================================================
   // TRANSFERS BETWEEN WAREHOUSES
@@ -2320,9 +2822,12 @@
     }).join(' · ');
   };
 
-  window.handleSubmitTransfer = function (e) {
+  let transferSubmitting = false;
+
+  window.handleSubmitTransfer = async function (e) {
     e.preventDefault();
-    const p = extractTransferProduct();
+    if (transferSubmitting) return;
+    let p = extractTransferProduct();
     if (!p) {
       showToast('Selecciona un producto válido de la lista.', 'error');
       return;
@@ -2330,61 +2835,165 @@
     const fromId = document.getElementById('transferFromWh').value;
     const toId = document.getElementById('transferToWh').value;
     const qty = Math.max(1, parseInt(document.getElementById('transferQty').value, 10) || 0);
-    const actor = (document.getElementById('transferActor').value || 'Admin').trim();
+    const actor = (document.getElementById('transferActor').value || getOperatorName()).trim();
     const note = (document.getElementById('transferNote').value || '').trim();
 
     if (fromId === toId) {
       showToast('El almacén de origen y destino deben ser diferentes.', 'warning');
       return;
     }
-    const avail = (p.stockByWarehouse && p.stockByWarehouse[fromId]) || 0;
-    if (avail < qty) {
-      showToast(`Stock insuficiente en ${getWarehouseById(fromId).name} (disponible: ${avail}).`, 'error');
-      return;
+
+    transferSubmitting = true;
+    try {
+      setOperatorName(actor);
+
+      // Verificar stock y posibles traslados duplicados EN VIVO desde Supabase
+      if (window.TempoSync && window.TempoSync.connected) {
+        const [liveRes, recentRes] = await Promise.all([
+          window.TempoSync.fetchProductByCode(p.code),
+          window.TempoSync.fetchRecentMovementsForProduct(p.code, 15)
+        ]);
+        if (liveRes.ok && liveRes.product) {
+          const fresh = normalizeProduct(liveRes.product);
+          const idx = state.products.findIndex((x) => x.code.toUpperCase() === fresh.code.toUpperCase());
+          if (idx >= 0) state.products[idx] = fresh;
+          p = fresh;
+        }
+        if (recentRes.ok && Array.isArray(recentRes.movements)) {
+          const dupTransfer = recentRes.movements.find((m) =>
+            m.type === 'TRASLADO' &&
+            m.warehouseFrom === fromId &&
+            m.warehouseTo === toId &&
+            Number(m.quantity) === qty &&
+            (Date.now() - new Date(m.createdAt).getTime()) < 10 * 60000
+          );
+          if (dupTransfer) {
+            const okOverride = confirm(`⚠️ Posible traslado duplicado: ${dupTransfer.actor} ya trasladó ${qty} × ${p.code} de ${getWarehouseById(fromId).shortName} a ${getWarehouseById(toId).shortName} (${timeAgoEs(dupTransfer.createdAt)}).\n\n¿Seguro que deseas registrar otro traslado distinto?`);
+            if (!okOverride) return;
+          }
+        }
+      }
+
+      const avail = (p.stockByWarehouse && p.stockByWarehouse[fromId]) || 0;
+      if (avail < qty) {
+        showToast(`Stock insuficiente en vivo en ${getWarehouseById(fromId).name} (disponible: ${avail}).`, 'error');
+        renderTransfersTab();
+        return;
+      }
+
+      p.stockByWarehouse[fromId] = avail - qty;
+      p.stockByWarehouse[toId] = ((p.stockByWarehouse && p.stockByWarehouse[toId]) || 0) + qty;
+      p.stock = computeTotalStock(p);
+      p.updatedAt = new Date().toISOString();
+      saveProductsLocal();
+
+      const movEntry = recordMovement({
+        type: 'TRASLADO',
+        productCode: p.code,
+        productName: p.description,
+        warehouseFrom: fromId,
+        warehouseTo: toId,
+        quantity: qty,
+        prevStock: avail,
+        newStock: p.stockByWarehouse[fromId],
+        note: encodeMovementNote({
+          reason: 'Traslado entre sedes',
+          counterparty: getWarehouseById(toId).name,
+          reference: '',
+          details: note || `Traslado ${getWarehouseById(fromId).shortName} → ${getWarehouseById(toId).shortName}`
+        }),
+        actor
+      });
+
+      const codeKey = p.code.toUpperCase();
+      recentLocalEdits.set(codeKey, Date.now());
+      if (window.TempoSync && window.TempoSync.connected) {
+        await window.TempoSync.upsertProduct(p, 2);
+      }
+
+      document.getElementById('transferQty').value = 1;
+      document.getElementById('transferNote').value = '';
+      renderTransfersTab();
+      showToast(`✅ Trasladadas ${qty} uds de ${p.code} hacia ${getWarehouseById(toId).shortName}`, 'success');
+    } finally {
+      transferSubmitting = false;
     }
-
-    p.stockByWarehouse[fromId] = avail - qty;
-    p.stockByWarehouse[toId] = ((p.stockByWarehouse && p.stockByWarehouse[toId]) || 0) + qty;
-    persistProductChange(p);
-
-    recordMovement({
-      type: 'TRASLADO',
-      productCode: p.code,
-      productName: p.description,
-      warehouseFrom: fromId,
-      warehouseTo: toId,
-      quantity: qty,
-      prevStock: avail,
-      newStock: p.stockByWarehouse[fromId],
-      note: note || `Traslado ${getWarehouseById(fromId).shortName} → ${getWarehouseById(toId).shortName}`,
-      actor
-    });
-
-    document.getElementById('transferQty').value = 1;
-    document.getElementById('transferNote').value = '';
-    renderTransfersTab();
-    showToast(`Trasladadas ${qty} uds de ${p.code} hacia ${getWarehouseById(toId).shortName}`, 'success');
   };
 
   // ==========================================================================
-  // KARDEX / MOVEMENTS HISTORY
+  // KARDEX Y TRAZABILIDAD DE MOVIMIENTOS
   // ==========================================================================
   window.renderKardexTable = function () {
-    const q = (document.getElementById('kardexSearchInput')?.value || '').trim().toLowerCase();
+    const q = normalizeSearchText(document.getElementById('kardexSearchInput')?.value || '').trim();
     const typeF = document.getElementById('kardexTypeFilter')?.value || 'ALL';
+    const reasonF = document.getElementById('kardexReasonFilter')?.value || 'ALL';
+    const dateF = document.getElementById('kardexDateFilter')?.value || 'ALL';
 
-    const list = state.movements.filter((m) => {
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const weekAgo = now.getTime() - 7 * 86400000;
+    const monthAgo = now.getTime() - 30 * 86400000;
+
+    const filtered = state.movements.filter((m) => {
       if (typeF !== 'ALL' && m.type !== typeF) return false;
+      const meta = parseMovementMeta(m.note);
+      if (reasonF !== 'ALL' && normalizeSearchText(meta.reason) !== normalizeSearchText(reasonF)) return false;
+      if (dateF !== 'ALL') {
+        const ts = new Date(m.createdAt).getTime();
+        if (dateF === 'TODAY' && ts < startOfToday) return false;
+        if (dateF === 'WEEK' && ts < weekAgo) return false;
+        if (dateF === 'MONTH' && ts < monthAgo) return false;
+      }
       if (q) {
-        const hay = `${m.productCode} ${m.productName} ${m.note} ${m.actor} ${m.type}`.toLowerCase();
+        const hay = normalizeSearchText(`${m.productCode} ${m.productName} ${m.note} ${m.actor} ${m.type} ${meta.reason} ${meta.counterparty} ${meta.reference}`);
         if (!hay.includes(q)) return false;
       }
       return true;
-    }).slice(0, 200);
+    });
 
+    // KPI Resumen de Trazabilidad
+    const kpiEl = document.getElementById('kardexKpiGrid');
+    if (kpiEl) {
+      const salidas = filtered.filter((m) => m.type === 'SALIDA');
+      const entradas = filtered.filter((m) => m.type === 'ENTRADA');
+      const traslados = filtered.filter((m) => m.type === 'TRASLADO');
+      const sumQty = (arr) => arr.reduce((s, x) => s + Number(x.quantity || 0), 0);
+
+      const ventasQty = sumQty(salidas.filter((m) => parseMovementMeta(m.note).reason === 'Venta'));
+      const prestamosQty = sumQty(salidas.filter((m) => parseMovementMeta(m.note).reason === 'Préstamo de mercancía'));
+      const pagosQty = sumQty(salidas.filter((m) => parseMovementMeta(m.note).reason === 'Pago con mercancía'));
+
+      kpiEl.innerHTML = `
+        <div class="kpi-card">
+          <div class="kpi-label">Movimientos Registrados</div>
+          <div class="kpi-value tabular">${filtered.length}</div>
+          <div class="kpi-sub">Con trazabilidad de usuario y hora</div>
+        </div>
+        <div class="kpi-card" style="border-top:3px solid var(--danger);">
+          <div class="kpi-label">Total Salidas</div>
+          <div class="kpi-value tabular" style="color:var(--danger);">${sumQty(salidas)} <span style="font-size:0.82rem;color:var(--text-muted);font-weight:600;">uds</span></div>
+          <div class="kpi-sub">Ventas: <strong>${ventasQty}</strong> · Préstamos: <strong>${prestamosQty}</strong> · Pagos: <strong>${pagosQty}</strong></div>
+        </div>
+        <div class="kpi-card" style="border-top:3px solid var(--success);">
+          <div class="kpi-label">Total Entradas</div>
+          <div class="kpi-value tabular" style="color:var(--success);">${sumQty(entradas)} <span style="font-size:0.82rem;color:var(--text-muted);font-weight:600;">uds</span></div>
+          <div class="kpi-sub">${entradas.length} registros de ingreso</div>
+        </div>
+        <div class="kpi-card" style="border-top:3px solid var(--blue);">
+          <div class="kpi-label">Traslados entre Sedes</div>
+          <div class="kpi-value tabular" style="color:var(--blue);">${sumQty(traslados)} <span style="font-size:0.82rem;color:var(--text-muted);font-weight:600;">uds</span></div>
+          <div class="kpi-sub">${traslados.length} traslados auditados</div>
+        </div>
+      `;
+    }
+
+    const metaEl = document.getElementById('kardexResultsMeta');
+    if (metaEl) metaEl.innerHTML = `Mostrando <strong>${Math.min(filtered.length, 250)}</strong> de <strong>${filtered.length}</strong> movimientos`;
+
+    const list = filtered.slice(0, 250);
     const tbody = document.getElementById('kardexTableBody');
     if (list.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:2rem;color:var(--text-muted);">Aún no hay movimientos registrados. Cada entrada, salida o traslado aparecerá aquí.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;padding:2rem;color:var(--text-muted);">No hay movimientos que coincidan con esos filtros. Usa «📝 Registrar Movimiento» para llevar trazabilidad de ventas, préstamos, pagos o ingresos.</td></tr>`;
       return;
     }
 
@@ -2396,6 +3005,7 @@
     };
 
     tbody.innerHTML = list.map((m) => {
+      const meta = parseMovementMeta(m.note);
       let whLabel = '-';
       if (m.type === 'TRASLADO') {
         whLabel = `${esc(getWarehouseById(m.warehouseFrom).shortName)} → ${esc(getWarehouseById(m.warehouseTo).shortName)}`;
@@ -2405,37 +3015,86 @@
         whLabel = esc(getWarehouseById(m.warehouseFrom).shortName);
       }
 
+      const respaldoLines = [];
+      if (meta.counterparty) respaldoLines.push(`<strong>Destino/Cliente:</strong> ${esc(meta.counterparty)}`);
+      if (meta.reference) respaldoLines.push(`<span class="card-sku">Ref: ${esc(meta.reference)}</span>`);
+      if (meta.details) respaldoLines.push(`<div style="color:var(--text-secondary);margin-top:2px;">${esc(meta.details)}</div>`);
+
+      const canRevert = (m.type === 'SALIDA' || m.type === 'ENTRADA') && meta.reason !== 'Anulación / Reverso' && Number(m.quantity) > 0;
+
       return `
         <tr>
-          <td class="tabular" style="white-space:nowrap;font-size:0.78rem;color:var(--text-secondary);">${esc(formatDate(m.createdAt))}</td>
-          <td>${typeBadge(m.type)}</td>
+          <td class="tabular" style="white-space:nowrap;font-size:0.78rem;color:var(--text-secondary);">
+            <div>${esc(formatDate(m.createdAt))}</div>
+            <div style="font-size:0.69rem;color:var(--text-muted);">${esc(timeAgoEs(m.createdAt))}</div>
+          </td>
+          <td>
+            ${typeBadge(m.type)}
+            ${meta.reason ? `<div><span class="reason-badge">${esc(meta.reason)}</span></div>` : ''}
+          </td>
           <td>
             <div style="font-weight:700;">${esc(m.productName || m.productCode)}</div>
             <div style="font-size:0.73rem;color:var(--text-muted);">${esc(m.productCode)}</div>
           </td>
           <td style="font-weight:600;">${whLabel}</td>
-          <td class="tabular" style="font-weight:800;">${m.quantity}</td>
-          <td class="tabular" style="font-size:0.8rem;">${m.prevStock} → <strong>${m.newStock}</strong></td>
+          <td class="tabular">
+            <div style="font-weight:800;font-size:0.9rem;">${m.type === 'SALIDA' ? '−' : (m.type === 'ENTRADA' ? '+' : '')}${m.quantity}</div>
+            <div style="font-size:0.74rem;color:var(--text-secondary);">${m.prevStock} → <strong>${m.newStock}</strong></div>
+          </td>
+          <td style="font-size:0.8rem;max-width:260px;">${respaldoLines.length ? respaldoLines.join(' ') : '<span style="color:var(--text-muted);">—</span>'}</td>
+          <td><span style="font-weight:700;font-size:0.8rem;color:var(--bg-dark);">👤 ${esc(m.actor || 'Admin')}</span></td>
           <td>
-            <div style="font-size:0.8rem;">${esc(m.note || '-')}</div>
-            <div style="font-size:0.72rem;color:var(--text-muted);">${esc(m.actor || 'Admin')}</div>
+            ${canRevert
+              ? `<button type="button" class="btn btn-outline btn-xs" onclick="revertMovement('${esc(m.id)}')" title="Crear contra-movimiento para anular un doble registro">↩️ Revertir</button>`
+              : '<span style="font-size:0.72rem;color:var(--text-muted);">—</span>'}
           </td>
         </tr>
       `;
     }).join('');
   };
 
+  window.revertMovement = async function (movId) {
+    const m = state.movements.find((x) => x.id === movId);
+    if (!m) return;
+    const inverseType = m.type === 'SALIDA' ? 'ENTRADA' : 'SALIDA';
+    const whId = m.type === 'SALIDA' ? m.warehouseFrom : m.warehouseTo;
+    if (!whId) {
+      showToast('Este movimiento no tiene sede asociada para revertir automáticamente.', 'warning');
+      return;
+    }
+    if (!confirm(`¿Revertir esta ${m.type} de ${m.quantity} × ${m.productCode}?\n\nSe registrará una ${inverseType} de anulación dejando trazabilidad completa en el Kardex.`)) return;
+
+    const actor = getOperatorName();
+    await executeVerifiedMovement({
+      code: m.productCode,
+      whId,
+      type: inverseType,
+      reason: 'Anulación / Reverso',
+      qty: Number(m.quantity || 0),
+      actor,
+      movementIso: new Date().toISOString(),
+      counterparty: `Reverso de ${m.actor || 'Admin'}`,
+      reference: m.id,
+      details: `Anulación de ${m.type} registrada el ${formatDate(m.createdAt)}`,
+      keepOpen: false
+    }, true);
+  };
+
   window.exportKardexCsv = function () {
-    const headers = ['Fecha', 'Tipo', 'SKU', 'Producto', 'Origen', 'Destino', 'Cantidad', 'Stock Anterior', 'Stock Nuevo', 'Responsable', 'Nota'];
-    const rows = state.movements.map((m) => [
-      m.createdAt, m.type, m.productCode, m.productName,
-      m.warehouseFrom ? getWarehouseById(m.warehouseFrom).name : '',
-      m.warehouseTo ? getWarehouseById(m.warehouseTo).name : '',
-      m.quantity, m.prevStock, m.newStock, m.actor, m.note
-    ]);
+    const headers = ['Fecha', 'Tipo', 'Motivo', 'SKU', 'Producto', 'Origen', 'Destino', 'Cantidad', 'Stock Anterior', 'Stock Nuevo', 'Cliente/Destino', 'Referencia', 'Responsable', 'Observacion'];
+    const rows = state.movements.map((m) => {
+      const meta = parseMovementMeta(m.note);
+      return [
+        m.createdAt, m.type, meta.reason, m.productCode, m.productName,
+        m.warehouseFrom ? getWarehouseById(m.warehouseFrom).name : '',
+        m.warehouseTo ? getWarehouseById(m.warehouseTo).name : '',
+        m.quantity, m.prevStock, m.newStock,
+        meta.counterparty, meta.reference, m.actor, meta.details
+      ];
+    });
     const csv = [headers, ...rows].map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
-    downloadTextFile('\uFEFF' + csv, `tempo-kardex-${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv;charset=utf-8');
-    showToast('Kardex exportado a CSV', 'success');
+    downloadTextFile('\uFEFF' + csv, `tempo-kardex-trazabilidad-${new Date().toISOString().slice(0, 10)}.csv`, 'text/csv;charset=utf-8');
+    showToast('Kardex con trazabilidad exportado a CSV', 'success');
   };
 
   // ==========================================================================
